@@ -96,6 +96,17 @@ def cmd_coverage(a):
 
 
 def cmd_export_workbench(a):
+    if a.europepmc:
+        from .report.workbench import export_europepmc
+        rep = export_europepmc(Path(a.run_dir), Path(a.project),
+                               pmcids=Path(a.pmcids) if a.pmcids else None,
+                               verdicts=Path(a.verdicts) if a.verdicts else None,
+                               corpus=Path(a.corpus) if a.corpus else None, jobs=a.jobs,
+                               push=a.push, dry_run=a.dry_run)
+        short = {k: v for k, v in rep.items() if k != "papers"}
+        short["papers"] = rep["papers"][:20]
+        print(json.dumps(short, indent=1))
+        return
     from .report.workbench import export
     rep = export(Path(a.run_dir), Path(a.project), push=a.push, dry_run=a.dry_run,
                  only_known_papers=a.only_known_papers)
@@ -176,6 +187,15 @@ def main(argv=None):
     x.add_argument("--dry-run", action="store_true", help="build and validate, write nothing")
     x.add_argument("--only-known-papers", action="store_true",
                    help="export only papers the findings database already holds for this project")
+    x.add_argument("--europepmc", action="store_true",
+                   help="RUN_DIR is a `rngdetect europepmc` table run: create each article's paper folder "
+                        "(XML, metadata.json, provenance) from the corpus shards and write its rng run")
+    x.add_argument("--pmcids", default=None, help="(--europepmc) file with one PMCID per line; default: "
+                   "every article with a hit")
+    x.add_argument("--verdicts", default=None, help="(--europepmc) verdict CSV exported by the HTML table "
+                   "reviewer; written as run-scoped reviews (review.json)")
+    x.add_argument("--corpus", default=None, help="(--europepmc) shard folder (default: the run's corpus)")
+    x.add_argument("--jobs", type=int, default=8, help="(--europepmc) shard readers")
     x.set_defaults(fn=cmd_export_workbench)
 
     v = sub.add_parser("verify", help="print reproduction script and comparison table for a result JSON")
