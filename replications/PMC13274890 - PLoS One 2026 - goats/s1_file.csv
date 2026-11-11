@@ -1,0 +1,138 @@
+Animal_ID,Breed,Sex,Head_Length_cm,Head_Width_cm,Ear_Length_cm,Horn_Length_cm,Withers_Height_cm,Thoracic_Perimeter_cm,Body_Length_cm,Coat_Colour,Facial_Profile,Ear_Type,Beard_Presence,Horn_Shape,Horn_Orientation,Hair_Type,Apparent_Weight
+L001,Landim,F,17.62,10.93,13.25,19.38,59.36,67.09,66.09,Black,Convex,Erect,No,Spiral,Lateral,Medium,Intermediate
+L002,Landim,F,17.21,11.15,12.73,19.24,58.46,67.33,67.67,Black,Concave,Erect,No,Straight,Lateral,Medium,Light
+L003,Landim,F,17.72,9.97,14.07,18.66,58.44,69.25,67.11,Spotted/Mixed,Convex,Erect,Yes,Straight,Lateral,Short,Heavy
+L004,Landim,F,18.29,10.97,13.35,20.98,60.02,68.09,66.92,Spotted/Mixed,Concave,Erect,No,Straight,Curved backward,Short,Intermediate
+L005,Landim,F,17.15,11.30,12.48,19.73,59.69,66.18,68.36,White,Convex,Erect,No,Curved,Curved backward,Medium,Heavy
+L006,Landim,F,17.15,11.94,13.44,17.52,59.68,65.78,68.61,Black,Concave,Erect,Yes,Straight,Curved upward,Medium,Heavy
+L007,Landim,F,18.33,10.80,12.59,19.35,60.27,67.51,66.38,Black,Convex,Erect,No,Straight,Curved backward,Short,Light
+L008,Landim,F,17.80,10.64,13.51,18.65,58.73,65.25,66.30,Brown,Concave,Erect,No,Straight,Curved upward,Short,Heavy
+L009,Landim,F,16.99,10.81,13.70,19.91,59.52,69.19,66.82,Spotted/Mixed,Convex,Erect,No,Straight,Curved backward,Short,Intermediate
+L010,Landim,F,17.65,11.62,12.67,18.54,58.33,68.37,63.32,Spotted/Mixed,Convex,Erect,No,Straight,Lateral,Short,Intermediate
+L011,Landim,F,17.00,11.29,13.60,19.10,59.09,66.31,64.68,Black,Convex,Erect,No,Spiral,Curved upward,Short,Intermediate
+L012,Landim,F,17.00,10.80,13.31,19.62,58.54,64.76,69.66,Brown,Convex,Erect,No,Straight,Lateral,Short,Light
+L013,Landim,F,17.46,11.39,13.53,19.92,58.82,68.59,70.15,Spotted/Mixed,Convex,Erect,No,Curved,Curved backward,Medium,Heavy
+L014,Landim,F,16.06,11.16,14.09,18.20,59.41,66.76,66.87,Brown,Convex,Erect,No,Straight,Lateral,Short,Intermediate
+L015,Landim,F,16.18,11.65,12.97,18.92,57.72,68.45,68.30,Spotted/Mixed,Concave,Erect,No,Spiral,Lateral,Medium,Light
+L016,Landim,F,16.93,10.70,12.71,18.81,61.21,64.91,67.84,Brown,Convex,Erect,No,Curved,Curved upward,Short,Intermediate
+L017,Landim,F,16.64,10.91,12.64,18.66,57.49,66.15,72.63,Spotted/Mixed,Convex,Erect,No,Spiral,Curved upward,Short,Light
+L018,Landim,F,17.50,10.88,12.68,20.67,57.24,66.91,69.24,Black,Concave,Erect,Yes,Spiral,Lateral,Short,Heavy
+L019,Landim,F,16.71,10.27,13.06,19.54,60.09,66.96,67.08,Spotted/Mixed,Concave,Erect,Yes,Straight,Curved backward,Short,Intermediate
+L020,Landim,F,16.38,11.27,13.28,18.15,59.65,66.34,65.65,Brown,Convex,Erect,No,Straight,Curved upward,Medium,Intermediate
+L021,Landim,F,18.25,11.25,13.24,19.96,59.45,67.68,64.52,Spotted/Mixed,Convex,Erect,Yes,Spiral,Curved upward,Long,Light
+L022,Landim,F,17.15,11.10,13.53,20.96,59.45,65.57,67.65,Spotted/Mixed,Convex,Erect,No,Curved,Curved backward,Short,Light
+L023,Landim,F,17.34,10.97,13.11,20.06,58.69,66.72,65.99,Brown,Concave,Erect,No,Spiral,Curved backward,Short,Intermediate
+L024,Landim,F,16.37,10.29,13.86,17.94,57.62,67.05,64.84,Brown,Concave,Erect,Yes,Spiral,Curved backward,Medium,Intermediate
+L025,Landim,F,16.95,10.86,12.96,18.80,58.79,67.54,66.18,Brown,Convex,Erect,No,Curved,Curved backward,Short,Heavy
+L026,Landim,F,17.37,10.90,14.51,20.25,57.89,67.79,65.43,Spotted/Mixed,Concave,Erect,No,Spiral,Curved backward,Short,Intermediate
+L027,Landim,F,16.55,10.64,13.43,18.61,59.87,65.49,70.22,Black,Concave,Erect,No,Straight,Lateral,Medium,Intermediate
+L028,Landim,F,17.54,11.01,12.65,19.57,58.52,64.98,68.83,White,Concave,Erect,No,Spiral,Curved upward,Short,Light
+L029,Landim,F,16.91,11.33,12.54,19.84,57.71,68.50,67.29,Black,Concave,Erect,No,Curved,Lateral,Short,Intermediate
+L030,Landim,F,17.11,12.18,13.35,18.43,58.31,67.32,69.86,Spotted/Mixed,Convex,Erect,No,Straight,Curved upward,Short,Intermediate
+L031,Landim,F,16.91,11.20,12.98,19.15,59.20,65.96,67.43,Brown,Convex,Erect,Yes,Curved,Curved backward,Medium,Heavy
+L032,Landim,F,18.50,11.25,13.47,16.51,58.02,68.84,65.81,Spotted/Mixed,Convex,Erect,No,Straight,Curved upward,Short,Heavy
+L033,Landim,F,17.29,11.06,13.35,18.35,57.71,67.04,69.94,Spotted/Mixed,Convex,Erect,No,Spiral,Curved upward,Short,Intermediate
+L034,Landim,F,16.61,10.01,13.06,18.99,58.99,68.37,68.23,White,Convex,Erect,No,Straight,Curved backward,Medium,Intermediate
+L035,Landim,F,17.83,11.08,12.66,18.16,58.99,66.98,65.51,Spotted/Mixed,Concave,Erect,No,Spiral,Curved upward,Short,Light
+L036,Landim,F,16.51,11.13,12.31,20.55,58.09,69.48,66.97,Brown,Convex,Erect,No,Curved,Curved backward,Medium,Intermediate
+L037,Landim,F,17.44,12.50,12.87,18.01,58.13,69.09,65.79,Black,Convex,Erect,Yes,Straight,Curved upward,Short,Intermediate
+L038,Landim,F,16.03,10.99,13.55,18.83,58.98,66.59,64.91,Black,Convex,Erect,Yes,Spiral,Curved upward,Long,Heavy
+L039,Landim,F,16.44,11.27,13.21,19.31,56.96,68.11,68.90,Brown,Concave,Erect,No,Curved,Curved backward,Short,Light
+L040,Landim,F,17.43,11.08,12.45,20.40,57.01,67.71,70.60,Spotted/Mixed,Convex,Erect,No,Curved,Curved backward,Short,Light
+L041,Landim,F,17.78,10.43,13.19,18.01,57.84,68.61,64.88,Brown,Convex,Erect,No,Straight,Lateral,Short,Heavy
+L042,Landim,F,17.41,11.75,13.30,20.17,58.44,65.69,68.27,Brown,Convex,Erect,No,Spiral,Curved upward,Short,Intermediate
+L043,Landim,F,17.22,11.53,12.64,19.21,59.07,67.76,66.17,Spotted/Mixed,Convex,Erect,No,Straight,Curved backward,Medium,Intermediate
+L044,Landim,F,17.10,11.55,13.18,18.39,60.47,68.22,66.46,Brown,Concave,Erect,Yes,Curved,Lateral,Long,Heavy
+L045,Landim,F,16.34,10.58,13.13,19.58,59.73,64.70,66.28,Spotted/Mixed,Concave,Erect,No,Curved,Curved backward,Short,Intermediate
+L046,Landim,F,16.83,11.90,12.51,19.37,58.51,65.42,65.81,Spotted/Mixed,Convex,Erect,No,Spiral,Curved upward,Short,Intermediate
+L047,Landim,F,17.00,10.30,13.29,18.70,58.68,64.35,67.38,Brown,Concave,Erect,No,Curved,Lateral,Medium,Heavy
+L048,Landim,F,17.99,11.43,13.39,19.26,57.50,66.56,65.86,Spotted/Mixed,Concave,Erect,No,Spiral,Curved backward,Medium,Light
+L049,Landim,F,17.52,12.35,13.66,18.88,58.68,67.80,67.77,Brown,Concave,Erect,No,Spiral,Curved backward,Short,Light
+L050,Landim,F,16.15,10.54,13.65,19.29,58.35,68.78,67.21,Black,Convex,Erect,Yes,Straight,Curved backward,Short,Intermediate
+L051,Landim,F,17.51,10.78,12.38,19.75,59.09,66.99,66.89,Black,Convex,Erect,No,Curved,Curved backward,Short,Intermediate
+L052,Landim,F,17.05,11.16,12.61,20.52,57.71,68.94,65.73,Spotted/Mixed,Convex,Erect,No,Straight,Curved backward,Short,Intermediate
+L053,Landim,F,16.86,10.81,13.37,18.17,59.32,65.17,66.30,Spotted/Mixed,Concave,Erect,No,Curved,Curved upward,Short,Intermediate
+L054,Landim,F,17.70,10.22,13.37,20.97,60.54,64.77,68.61,Spotted/Mixed,Convex,Erect,Yes,Curved,Curved backward,Short,Intermediate
+L055,Landim,F,17.97,11.14,13.37,17.58,58.57,66.83,68.17,Black,Convex,Erect,No,Curved,Curved upward,Short,Heavy
+L056,Landim,F,17.91,10.49,15.10,19.07,59.18,67.38,65.61,Black,Convex,Erect,No,Straight,Lateral,Medium,Intermediate
+L057,Landim,F,16.75,11.37,13.40,19.69,59.53,66.86,67.47,Spotted/Mixed,Concave,Erect,Yes,Straight,Lateral,Short,Light
+L058,Landim,F,17.10,10.58,13.69,19.43,58.22,64.32,68.60,White,Convex,Erect,Yes,Straight,Curved upward,Short,Intermediate
+L059,Landim,F,17.52,11.98,13.60,18.68,58.97,66.79,64.41,Spotted/Mixed,Concave,Erect,Yes,Straight,Curved backward,Short,Heavy
+L060,Landim,F,17.93,10.65,13.44,19.03,58.72,65.27,68.24,Brown,Concave,Erect,No,Straight,Curved upward,Short,Light
+L061,Landim,F,16.99,10.92,12.94,18.79,58.82,67.74,66.15,Black,Convex,Erect,No,Curved,Curved upward,Short,Heavy
+L062,Landim,F,17.18,11.56,13.49,18.71,57.77,67.36,68.29,White,Concave,Erect,No,Spiral,Curved upward,Short,Intermediate
+L063,Landim,F,16.58,10.40,12.70,19.91,58.73,65.73,65.98,Black,Convex,Erect,Yes,Straight,Curved backward,Short,Heavy
+L064,Landim,F,16.52,11.23,12.98,19.50,59.30,66.26,64.18,Black,Concave,Erect,No,Spiral,Lateral,Short,Intermediate
+L065,Landim,F,17.83,11.85,12.85,18.62,60.44,65.58,64.48,Brown,Convex,Erect,No,Spiral,Curved upward,Short,Light
+L066,Landim,F,18.18,10.18,13.14,19.95,59.85,66.82,67.38,Black,Concave,Erect,No,Spiral,Curved backward,Short,Intermediate
+L067,Landim,F,17.25,11.21,14.30,19.46,61.28,68.09,67.75,Spotted/Mixed,Concave,Erect,No,Spiral,Curved backward,Medium,Heavy
+L068,Landim,F,17.95,11.25,12.13,19.87,57.78,65.67,65.74,White,Concave,Erect,Yes,Curved,Curved upward,Short,Light
+L069,Landim,F,17.54,11.55,13.46,19.72,59.75,67.53,68.40,Brown,Concave,Erect,No,Spiral,Lateral,Medium,Light
+L070,Landim,F,16.88,10.39,12.26,18.51,58.92,66.24,64.43,Black,Convex,Erect,No,Curved,Curved upward,Short,Light
+L071,Landim,F,17.53,10.35,12.85,18.74,61.33,65.91,67.19,Brown,Concave,Erect,No,Curved,Lateral,Short,Intermediate
+L072,Landim,F,18.30,11.40,13.67,19.82,57.73,66.77,65.20,Black,Concave,Erect,No,Straight,Curved backward,Short,Intermediate
+L073,Landim,F,17.28,11.27,13.13,19.71,57.69,65.61,66.17,Brown,Convex,Erect,No,Curved,Curved upward,Short,Light
+L074,Landim,F,18.32,11.24,12.54,19.18,57.98,66.21,67.38,Black,Convex,Erect,No,Straight,Curved upward,Medium,Light
+L075,Landim,M,15.60,11.30,12.73,19.30,56.15,65.40,65.81,Spotted/Mixed,Concave,Erect,Yes,Curved,Curved backward,Medium,Heavy
+L076,Landim,M,17.83,10.71,13.45,20.26,58.07,69.36,66.63,Spotted/Mixed,Concave,Erect,Yes,Spiral,Curved backward,Medium,Heavy
+L077,Landim,M,17.36,11.23,12.72,18.71,57.79,66.94,69.04,Spotted/Mixed,Concave,Erect,No,Curved,Lateral,Short,Intermediate
+P001,Pafúri,F,16.97,11.42,13.13,18.95,59.53,66.71,62.11,Spotted/Mixed,Convex,Pendulous,Yes,Spiral,Lateral,Short,Light
+P002,Pafúri,F,18.03,11.65,12.92,19.25,58.79,67.09,69.35,White,Convex,Pendulous,No,Spiral,Lateral,Short,Intermediate
+P003,Pafúri,F,16.55,10.66,12.93,17.63,56.28,68.73,64.70,Spotted/Mixed,Convex,Pendulous,No,Spiral,Lateral,Short,Intermediate
+P004,Pafúri,F,17.80,11.71,13.18,17.92,59.13,64.65,67.28,White,Convex,Pendulous,No,Spiral,Lateral,Short,Heavy
+P005,Pafúri,F,18.48,12.00,12.93,19.59,59.51,68.07,74.91,Brown,Convex,Pendulous,Yes,Spiral,Lateral,Short,Intermediate
+P006,Pafúri,F,15.55,11.44,12.85,19.14,59.43,67.58,68.27,Spotted/Mixed,Convex,Pendulous,No,Curved,Lateral,Short,Intermediate
+P007,Pafúri,F,16.80,12.31,13.25,18.85,60.29,68.32,67.38,Black,Convex,Pendulous,No,Spiral,Curved backward,Short,Intermediate
+P008,Pafúri,F,17.83,10.74,13.08,19.01,59.88,67.86,58.79,Black,Convex,Pendulous,Yes,Curved,Lateral,Medium,Intermediate
+P009,Pafúri,F,17.25,10.47,13.94,19.28,59.26,72.77,71.66,Brown,Convex,Pendulous,No,Spiral,Lateral,Long,Light
+P010,Pafúri,F,17.68,10.15,11.90,18.57,58.38,65.75,71.04,Brown,Convex,Pendulous,No,Spiral,Lateral,Long,Heavy
+P011,Pafúri,F,16.95,12.08,13.73,18.38,55.74,65.99,80.32,Black,Convex,Pendulous,No,Spiral,Lateral,Medium,Intermediate
+P012,Pafúri,F,17.46,11.59,13.81,19.16,59.21,65.79,65.22,Spotted/Mixed,Convex,Pendulous,No,Spiral,Lateral,Short,Heavy
+P013,Pafúri,F,17.28,11.17,12.18,18.22,58.84,65.94,68.44,White,Convex,Pendulous,No,Curved,Lateral,Medium,Intermediate
+P014,Pafúri,F,18.28,11.37,13.03,19.33,58.95,65.75,68.62,White,Convex,Pendulous,No,Spiral,Lateral,Medium,Intermediate
+P015,Pafúri,F,17.59,10.54,13.02,17.64,56.38,69.90,76.74,Black,Convex,Pendulous,No,Spiral,Lateral,Short,Intermediate
+P016,Pafúri,F,17.65,12.64,12.51,19.82,56.71,70.42,66.52,Spotted/Mixed,Convex,Pendulous,No,Spiral,Lateral,Short,Intermediate
+P017,Pafúri,F,17.09,11.28,12.82,19.38,60.25,65.90,68.80,Black,Convex,Pendulous,Yes,Spiral,Lateral,Medium,Intermediate
+P018,Pafúri,F,17.03,11.26,12.66,19.20,58.43,65.31,70.81,Spotted/Mixed,Convex,Pendulous,No,Spiral,Lateral,Short,Light
+P019,Pafúri,F,17.08,11.63,14.06,19.79,59.63,68.27,68.24,Spotted/Mixed,Convex,Pendulous,No,Spiral,Curved backward,Short,Intermediate
+P020,Pafúri,F,17.70,11.48,13.66,20.33,58.55,65.95,64.37,Spotted/Mixed,Convex,Pendulous,No,Spiral,Lateral,Short,Heavy
+P021,Pafúri,F,17.08,11.33,13.82,19.81,58.55,68.64,68.29,Brown,Convex,Pendulous,No,Spiral,Lateral,Short,Intermediate
+P022,Pafúri,F,17.62,10.73,13.55,17.53,60.06,67.66,73.66,White,Convex,Pendulous,No,Spiral,Curved backward,Short,Intermediate
+P023,Pafúri,F,18.96,11.48,12.65,17.98,57.64,63.76,60.83,Black,Convex,Pendulous,No,Spiral,Lateral,Short,Heavy
+P024,Pafúri,F,18.05,12.31,12.94,18.50,58.66,70.71,67.91,Black,Convex,Pendulous,Yes,Curved,Lateral,Short,Light
+P025,Pafúri,F,17.16,11.99,13.44,19.02,57.73,71.28,62.82,Brown,Convex,Pendulous,No,Curved,Lateral,Short,Light
+P026,Pafúri,F,18.30,12.14,12.60,19.41,57.78,65.81,74.40,Brown,Convex,Pendulous,Yes,Spiral,Lateral,Medium,Heavy
+P027,Pafúri,F,17.09,10.90,13.55,18.42,57.99,66.32,57.79,Brown,Convex,Pendulous,Yes,Spiral,Lateral,Short,Light
+P028,Pafúri,F,15.87,10.62,13.08,19.15,58.87,67.85,63.68,White,Convex,Pendulous,Yes,Spiral,Lateral,Short,Heavy
+P029,Pafúri,F,16.64,11.13,13.02,18.40,57.71,67.96,69.40,Spotted/Mixed,Convex,Pendulous,No,Spiral,Lateral,Short,Heavy
+P030,Pafúri,F,16.00,11.23,13.55,18.51,60.58,68.69,76.67,White,Convex,Pendulous,No,Spiral,Curved backward,Long,Heavy
+P031,Pafúri,F,17.14,11.85,13.42,17.87,57.01,71.76,66.70,Brown,Convex,Pendulous,No,Curved,Lateral,Short,Light
+P032,Pafúri,F,17.41,10.20,13.02,18.26,58.19,66.80,63.71,Brown,Convex,Pendulous,No,Spiral,Lateral,Short,Intermediate
+P033,Pafúri,F,18.66,12.10,13.77,17.92,57.77,65.39,78.59,Black,Convex,Pendulous,Yes,Curved,Lateral,Medium,Heavy
+P034,Pafúri,F,17.65,11.11,12.67,18.22,60.90,64.07,58.25,Brown,Convex,Pendulous,No,Spiral,Lateral,Medium,Intermediate
+P035,Pafúri,F,17.24,10.95,13.50,19.84,58.83,65.54,53.67,White,Convex,Pendulous,Yes,Spiral,Lateral,Short,Intermediate
+P036,Pafúri,F,18.02,10.60,13.49,18.24,60.21,67.12,69.79,White,Convex,Pendulous,Yes,Spiral,Curved backward,Medium,Heavy
+P037,Pafúri,F,15.74,10.22,13.05,21.11,56.03,71.27,64.03,Brown,Convex,Pendulous,No,Curved,Lateral,Short,Light
+P038,Pafúri,F,17.58,11.69,13.36,19.39,58.94,66.03,60.86,Spotted/Mixed,Convex,Pendulous,No,Spiral,Lateral,Short,Intermediate
+P039,Pafúri,F,17.98,11.24,12.59,19.15,59.98,67.71,71.43,Brown,Convex,Pendulous,No,Spiral,Lateral,Short,Intermediate
+P040,Pafúri,F,16.29,10.44,13.65,18.31,58.64,67.16,68.59,White,Convex,Pendulous,No,Spiral,Curved backward,Short,Light
+P041,Pafúri,F,18.26,10.44,13.11,19.56,60.27,69.90,63.65,Spotted/Mixed,Convex,Pendulous,No,Spiral,Lateral,Medium,Intermediate
+P042,Pafúri,F,17.65,11.00,12.94,18.54,57.64,72.94,59.28,Black,Convex,Pendulous,No,Spiral,Lateral,Short,Light
+P043,Pafúri,F,17.09,12.18,13.71,19.10,60.84,65.99,72.43,Black,Convex,Pendulous,No,Spiral,Lateral,Short,Intermediate
+P044,Pafúri,F,17.87,11.05,12.85,21.05,62.32,66.09,71.07,Black,Convex,Pendulous,No,Spiral,Curved backward,Medium,Intermediate
+P045,Pafúri,F,19.10,10.31,12.51,18.92,57.90,69.57,66.49,Spotted/Mixed,Convex,Pendulous,Yes,Spiral,Curved backward,Medium,Heavy
+P046,Pafúri,F,17.54,11.06,12.44,19.92,57.76,68.75,78.38,Black,Convex,Pendulous,Yes,Spiral,Curved backward,Short,Light
+P047,Pafúri,F,17.59,11.04,13.50,18.44,60.91,71.39,60.56,White,Convex,Pendulous,No,Spiral,Lateral,Medium,Intermediate
+P048,Pafúri,F,17.06,9.61,12.57,18.97,61.12,68.53,57.78,Spotted/Mixed,Convex,Pendulous,No,Spiral,Lateral,Short,Heavy
+P049,Pafúri,F,16.76,11.17,14.06,20.42,57.63,66.38,62.87,Spotted/Mixed,Convex,Pendulous,No,Spiral,Lateral,Medium,Heavy
+P050,Pafúri,F,18.02,11.06,12.18,18.50,57.80,68.54,66.82,White,Convex,Pendulous,No,Spiral,Curved backward,Medium,Intermediate
+P051,Pafúri,F,16.76,11.61,14.03,20.45,58.03,69.72,68.59,Spotted/Mixed,Convex,Pendulous,No,Spiral,Lateral,Long,Intermediate
+P052,Pafúri,F,17.45,12.29,13.30,19.57,56.27,69.06,65.63,White,Convex,Pendulous,No,Curved,Lateral,Short,Intermediate
+P053,Pafúri,F,17.04,11.86,13.15,18.55,56.98,68.35,69.25,Brown,Convex,Pendulous,No,Spiral,Lateral,Short,Light
+P054,Pafúri,F,17.76,11.04,12.93,19.51,56.83,69.62,59.45,Spotted/Mixed,Convex,Pendulous,No,Spiral,Lateral,Short,Heavy
+P055,Pafúri,F,17.65,10.55,13.40,19.78,57.23,69.85,75.92,White,Convex,Pendulous,No,Spiral,Lateral,Short,Intermediate
+P056,Pafúri,F,18.18,12.72,13.18,19.50,58.44,70.34,66.60,Brown,Convex,Pendulous,Yes,Spiral,Curved backward,Short,Heavy
+P057,Pafúri,F,17.02,11.23,13.74,17.74,58.89,68.67,73.93,Brown,Convex,Pendulous,Yes,Spiral,Curved backward,Long,Light
+P058,Pafúri,M,17.20,11.21,13.26,18.42,61.07,66.82,69.19,Brown,Convex,Pendulous,Yes,Spiral,Lateral,Short,Intermediate
+P059,Pafúri,M,16.67,11.19,13.27,18.80,56.84,67.53,69.89,Brown,Convex,Pendulous,No,Spiral,Lateral,Short,Intermediate
+P060,Pafúri,M,17.07,11.32,13.02,18.94,60.13,69.94,70.58,Spotted/Mixed,Convex,Pendulous,No,Spiral,Lateral,Medium,Intermediate
