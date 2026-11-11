@@ -46,3 +46,11 @@ def search_bits(n_streams: float, n_offsets: float, n_positions: float = 1.0) ->
 def log10_chance(excess_bits: float) -> float:
     """log10 of the expected number of chance matches this good over the whole search."""
     return -excess_bits * math.log10(2)
+
+
+def set_margin(bits: float) -> None:
+    """Raise the acceptance margin, e.g. to 10 + log2(number of sequences) for a corpus run so the
+    expected number of chance matches over the whole corpus, not per sequence, stays ~2^-10.
+    Matchers read evidence.MARGIN_BITS at call time, so this takes effect in this process."""
+    global MARGIN_BITS
+    MARGIN_BITS = float(bits)

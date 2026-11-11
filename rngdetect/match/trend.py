@@ -29,7 +29,8 @@ from .. import config
 from ..index.lookup import StreamIndex
 from ..sources.model import Sequence
 from .affine import tolerance
-from .evidence import MARGIN_BITS, search_bits
+from . import evidence
+from .evidence import search_bits
 
 MAX_DEGREE = 3
 MIN_POINTS = 10           # need points beyond the 2 + MAX_DEGREE fitted parameters to carry evidence
@@ -159,7 +160,7 @@ def verify_trend(y: np.ndarray, x: np.ndarray, precision: float, stream: np.ndar
             if r_sd <= 5 * tol:                 # values are (almost) exactly the trend: no noise to match
                 return None
             excess = trend_bits(r_sd, tol, int(mask.sum()), p) - search
-            if excess < MARGIN_BITS:
+            if excess < evidence.MARGIN_BITS:
                 return None
             # coefficients in covariate units: y = sum_k coef_k x^k + s w
             coef_raw = np.polyfit(x[mask], y[mask] - sol[-1] * w[mask], degree)[::-1] if degree else [float(sol[0])]

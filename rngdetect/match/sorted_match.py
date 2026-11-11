@@ -16,7 +16,8 @@ from .. import config
 from ..index.lookup import StreamIndex
 from ..sources.model import Sequence
 from .affine import Fit, Z_MIN, fit_affine, tolerance
-from .evidence import MARGIN_BITS, search_bits, sorted_bits
+from . import evidence
+from .evidence import search_bits, sorted_bits
 
 GAP_FACTOR = 4.0       # a gap > GAP_FACTOR * median gap splits sorted values into clusters
 MAX_WINDOWS_SORTED = 200  # safety cap on windows sorted per stream chunk (CPU path)
@@ -207,7 +208,7 @@ def match_sorted(seq: Sequence, index: StreamIndex, stream_ids: np.ndarray | Non
         tol_g = 1e-3 + 10.0 * seq.precision / vr
         tol = tolerance(seq.precision, vr, rel_resid)
         bits = sorted_bits(o, tol)
-        if bits - search < MARGIN_BITS:          # cannot reach the evidence bar even if perfect
+        if bits - search < evidence.MARGIN_BITS:          # cannot reach the evidence bar even if perfect
             continue
         # 1. propose (stream id, offset) candidates
         if backend is not None:

@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..index.lookup import StreamIndex
-from .evidence import MARGIN_BITS
+from . import evidence
 
 MIN_POINTS = 15
 MAX_OFFSET = 2048
@@ -328,7 +328,7 @@ def verify(X, Y, stream, s, n, layout, sid, tol, search_bits_: float, score=0.0)
     bits = _binom_bits(k, n, p0)
     param_bits = 2 * math.log2(max(rx / tol, 2)) + 2 * math.log2(max(ry / tol, 2))
     excess = bits - search_bits_ - param_bits
-    if excess < MARGIN_BITS:
+    if excess < evidence.MARGIN_BITS:
         return None
     return PairedHit(sid, s, n, layout, k, float(ax), float(bx), float(ay), float(by), tol,
                      float(np.sqrt(np.mean(d ** 2))), float(d.max()), p0, excess, score, oi, gi)

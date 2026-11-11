@@ -11,7 +11,8 @@ from .. import config
 from ..index.lookup import StreamIndex
 from ..sources.model import Sequence
 from .affine import Fit, Z_MIN, fit_affine, sliding_fit_max_resid, tolerance
-from .evidence import MARGIN_BITS, ordered_bits, search_bits
+from . import evidence
+from .evidence import ordered_bits, search_bits
 
 WINDOW = 6            # points per sliding verification window
 MAX_CANDIDATES = 60   # candidates verified per sequence (highest support first)
@@ -151,7 +152,7 @@ def verify_candidate(values: np.ndarray, precision: float, stream: np.ndarray, o
             if ok_clip:
                 start, end = min(start, min(ok_clip)), max(end, max(ok_clip) + 1)
             excess = ordered_bits(values[idx], tol, fit.n) - search
-            if excess >= MARGIN_BITS:
+            if excess >= evidence.MARGIN_BITS:
                 blocks.append(Block(start, end, stream_id, offset, fit, excess, ok_clip))
                 j = max(k, j0 + 1)
                 continue
