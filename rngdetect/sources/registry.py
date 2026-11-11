@@ -10,9 +10,19 @@ from .model import Sequence
 _PDF = {".pdf"}
 _SVG = {".svg"}
 _RASTER = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"}
-_TABULAR = {".xlsx", ".xlsm", ".xls", ".csv", ".tsv", ".txt"}
+_TABULAR = {".xlsx", ".xlsm", ".xlsb", ".xls", ".csv", ".tsv", ".txt",
+            ".rds", ".rdata", ".rda",          # R data, read with pyreadr (R is never run)
+            ".sav", ".zsav", ".por",           # SPSS, read with pyreadstat
+            ".dta",                            # Stata, read with pyreadstat
+            ".sas7bdat", ".xpt",               # SAS, read with pyreadstat
+            ".mat"}                            # MATLAB, scipy.io (v4-v7) or h5py (v7.3)
+# supported members inside are read (archive.py); ".gz" covers .tar.gz and single gzipped files
+_ARCHIVE = {".zip", ".rar", ".7z", ".tar", ".tgz", ".gz"}
+_DOCX = {".docx", ".doc"}                  # Word tables (docx_tables.py; .doc via LibreOffice)
+_XML = {".xml"}
+_HTML = {".html", ".htm"}
 
-SUPPORTED = _PDF | _SVG | _RASTER | _TABULAR
+SUPPORTED = _PDF | _SVG | _RASTER | _TABULAR | _XML | _HTML | _ARCHIVE | _DOCX
 
 
 def adapters_for(path: str | Path) -> list[Callable[[str], list[Sequence]]]:
@@ -27,8 +37,21 @@ def adapters_for(path: str | Path) -> list[Callable[[str], list[Sequence]]]:
         from . import raster
         return [raster.extract]
     if suf in _TABULAR:
+        from .. import config
         from . import tabular
-        return [tabular.extract]
+        return [lambda p: tabular.extract(p, max_rows=config.SHEET_MAX_ROWS, max_row_seqs=config.ROW_SEQS_PER_FILE)]
+    if suf in _XML:
+        from . import fulltext_tables
+        return [fulltext_tables.extract_xml]
+    if suf in _HTML:
+        from . import fulltext_tables
+        return [fulltext_tables.extract_html]
+    if suf in _DOCX:
+        from . import docx_tables
+        return [docx_tables.extract]
+    if suf in _ARCHIVE:
+        from . import archive
+        return [archive.extract]
     return []
 
 

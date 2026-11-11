@@ -14,8 +14,12 @@ dependencies = [
     "pymupdf>=1.23",
     "pandas>=2.0",
     "openpyxl>=3.1",
+    "xlrd>=2.0.1",
+    "python-calamine>=0.2",
     "lxml>=4.9",
     "opencv-python-headless>=4.8",
+    "pyreadr>=0.5",                # .rds / .RData / .rda, parsed without running R
+    "pyreadstat>=1.2",             # SPSS .sav / .zsav
 ]
 
 [project.optional-dependencies]
@@ -28,6 +32,9 @@ rngdetect = "rngdetect.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["rngdetect*"]
+
+[tool.setuptools.package-data]
+"rngdetect.report" = ["*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -87,11 +87,13 @@ generator families.
 | R `set.seed` (Mersenne-Twister, inversion) | runif, rnorm (even/odd) | generated with Rscript at build time |
 | MATLAB `rng(seed)` (twister) | `rand`: the NumPy legacy uniform stream (identical numbers). `randn`: from a MATLAB export | MATLAB maps `rng(0)`, `rng('default')` and a fresh session to MT seed 5489, which is indexed. `randn` uses MATLAB's unpublished ziggurat, so its streams must be exported once with `scripts/matlab_export_randn.m` (seed list from `rngdetect matlab-seeds`) into `~/.cache/rngdetect/matlab_export/`; until then the spec is skipped at build time |
 | Stata `set seed s` (Stata 14+: mt64; Stata 13 and earlier: kiss32) | `runiform()` / `uniform()` and `invnormal(runiform())`, generated natively. `rnormal()`: from a Stata export | Both generators are reimplemented from Stata's manuals and reproduce every reference value printed there (mt64 is the reference MT19937-64 `init_genrand64`; kiss32 discards 100 draws after `set seed`). The launch seed 123456789 (a fresh session) is indexed. `rnormal()` uses an undocumented rectangle-wedge-tail method, so its streams must be exported once with `scripts/stata_export_rnormal.do` (seed list from `rngdetect stata-seeds`) into `~/.cache/rngdetect/stata_export/`; until then those specs are skipped |
+| VBA `Rnd` (Excel/Access/Word macros, VB6, VBScript): `Rnd -1: Randomize s`, `Randomize s` in a fresh session, `Rnd(-s)`, and no seeding at all (every fresh session) | `a + (b-a)*Rnd` and `NORM.S.INV(Rnd)` (`WorksheetFunction.Norm_S_Inv`), generated natively | The 24-bit LCG of Microsoft KB 231847; reproduces VBA's published fresh-session values (0.7055475, 0.533424, …) and `Rnd(-1)` = 0.224007. `Randomize` is reverse-engineered and matches Wine's VBScript runtime bit for bit on nine seeds (`tests/test_vba.py`); not yet checked against Excel itself. Seeds that `Randomize` hashes to the same state are indexed once, the unseeded stream once. `NORM.S.INV(0)` (Excel `#NUM!`) is NaN in the index |
+| Excel Analysis ToolPak, Data Analysis > Random Number Generation with a Random Seed: `atp_win` (Excel for Windows) and `atp_mac` (Excel for Mac) | Uniform and Normal, generated natively | The tool is the C library's `srand(seed)` then `rand()/RAND_MAX` per cell, read from the disassembly of the Mac add-in (Excel 16.116). Windows: Microsoft's `rand()` (`x <- 214013x + 2531011`, 15 bits out), so every uniform is k/32767; seeds above 32767 are not indexed. Mac: Apple's `rand()` (`x <- 16807x mod 2^31-1`). Normal is not `NORM.S.INV`: a bisection against the Abramowitz-Stegun 26.2.17 CDF to 3e-7, reproduced as such (variant `bisect`). The Windows variant is inferred (same source, Microsoft's `rand()`), and neither has been compared with numbers produced by Excel. Unseeded runs, the fill order across several variables and the dialog's other distributions are not covered (`rngdetect/generators/atp.py`) |
 
 Seeds: 0 to 1023 plus the ones people type (42, 123, 1234, 12345, years 1990 to 2030, 31415,
 666, 777, 999, 9999, 2^31−1, 5489 (MT19937's default seed: MATLAB's default state), 123456789 (Stata's launch seed), ...). See `rngdetect/generators/seeds.py`.
 
-Deferred: MATLAB `randn` without an export, legacy MATLAB generators (`rand('state', s)`, `rand('seed', s)`), Stata `rnormal()` without an export, Excel `RAND()` (cannot be seeded), SPSS, Octave, Julia, torch/jax, integer draws
+Deferred: MATLAB `randn` without an export, legacy MATLAB generators (`rand('state', s)`, `rand('seed', s)`), Stata `rnormal()` without an export, Excel `RAND()`/`RANDARRAY()` (cannot be seeded), the Analysis ToolPak's Random Number Generation with a blank seed and its non-normal, non-uniform distributions, Box–Muller normals in VBA, SPSS, Octave, Julia, torch/jax, integer draws
 (`randint`), and other families (exponential, gamma, binomial).
 
 ### Acceptance rule and evidence tiers
@@ -124,7 +126,20 @@ All inputs become `Sequence` objects (`rngdetect/sources/model.py`); matchers ne
 source. Adapters live in `rngdetect/sources/` and are chosen by extension in `registry.py`:
 
 - **PDF** (`pdf_vector.py`): vector markers per page in drawing order; embedded images
-  ≥ 300 px are passed to the raster adapter.
+  ≥ 300 px are passed to the raster adapter; text tables are read by `fulltext_tables.py`
+  (below).
+- **Tables in the paper's own full text** (`fulltext_tables.py`; JATS or Elsevier XML, HTML,
+  PDF). Every route ends in `jats_tables.grid_sequences`, so cell parsing matches the Europe
+  PMC screen (leading number, ±, CI, %, unicode minus, double-encoding repair).
+  - **XML:** every JATS `<table-wrap>`, plus Elsevier `ce:table` CALS tables.
+  - **HTML:** every `<table>`.
+  - **PDF:** numeric columns are rebuilt from the page's words. Numbers that share a centre
+    or a right edge within 2.5 pt form a column, which breaks at vertical gaps over 2.6 line
+    pitches. Runs of 8 or more values are kept, and monotone runs (line and page numbers,
+    axis ticks) are dropped.
+  - PyMuPDF's `find_tables` was tried and dropped. Its line strategy needs ruled tables, and
+    its text strategy turned whole two-column pages into one grid.
+  - Checked on PMC4106113 Table 2: the XML and the PDF give the same two tier-1 hits.
 - **SVG** (`svg.py`): `<use>`, `<circle>`, `<rect>`, `<path>` in document order with transforms.
 - **Raster** (`raster.py`, PNG/JPG/TIFF): blob detection with distance-transform splitting of
   touching markers, one family per size and colour; order-free and paired matching only;
@@ -153,8 +168,41 @@ source. Adapters live in `rngdetect/sources/` and are chosen by extension in `re
   Calibrated against matplotlib figures saved as PNG and JPEG at 100 to 300 dpi (all series
   pass) and 16 randomly sampled biomedical papers whose blob families were text, histology,
   hatching or dotted lines (10 of 424 families pass, none with 30 or more points).
-- **Tabular** (`tabular.py`, xlsx/xls/csv/tsv): every numeric column and, for wide sheets,
-  every numeric row; precision inferred from the number of decimals.
+
+  Two plot-canvas gates, added 2026-11-08 after CT scans produced false marker families:
+  - **Image level:** an image whose modal colour has luminance below 180 is not screened at
+    all. That covers CT, MRI, X-ray, fluorescence, photos and satellite maps. Each file's
+    result records the count as `images_skipped.dark_background`.
+  - **Family level:** a family is rejected when less than half of its padded bounding box is
+    background. This catches photos, maps, renderings and scan panels in composite figures.
+  - **Measured but not gated:**
+    - The grey-level entropy of the ink: anti-aliased colour scatters measure 4.0–4.8 bits,
+      the same as photos.
+    - The background fraction in a ring around each marker: dense real scatters measure 0.1–0.35
+      because their neighbours are other markers, like specks on tissue.
+  - **Calibration:** 327 images with plausible families, from a 345-paper neuroimaging-heavy
+    corpus, checked by eye. The Yuan 2025 Fig. 2 JPEG positive passes, with a background fraction of 0.96.
+- **Tabular** (`tabular.py`): every numeric column and, for wide sheets, every numeric row;
+  precision inferred from the number of decimals.
+  - Spreadsheets and text: xlsx, xlsm, xlsb (calamine), xls, csv, tsv, txt.
+  - Statistics packages, via pyreadstat:
+    - SPSS: sav, zsav, por;
+    - Stata: dta;
+    - SAS: sas7bdat, xpt.
+
+    Labelled variables give their stored codes, and variable names become the labels.
+  - R: rds, RData, rda, via pyreadr. R itself is never run, because R before 4.4 can run code
+    from a crafted file (CVE-2024-27322).
+  - MATLAB: mat. Versions 4 to 7 are read with scipy.io and version 7.3 with h5py. Each numeric
+    variable is a sheet: a vector is one column, and a matrix keeps its columns. Struct fields
+    become `s.field` and cell array entries `c{k}`.
+- **Archives** (`archive.py`): zip, rar (`unrar`), 7z (`7z`), tar, tar.gz/tgz, and gz.
+  - Each supported member is copied to a private temporary file and read by its own adapter.
+  - Nested archives are opened 2 levels deep.
+  - Hits name the member as `archive.zip::dir/file.sav`. `archive.local_path` turns that name
+    back into a real file.
+  - Skipped members are listed in the result's `archive_members_skipped`: encrypted members, links
+    and devices, and anything past the caps (512 MB per member, 2 GB per archive).
 
 Adding a channel (HTML figures, PPTX charts, Plotly JSON) is one module plus a registry entry.
 
@@ -197,7 +245,87 @@ for example `--jobs 4`. GPU workers start with `spawn`, since CUDA does not surv
 
 The index holds 26,489 streams (1,104 seeds × 24 stream types, R and Stata limited to seeds
 below 2^31) of 16,000 draws, with 388 million fingerprints in one sorted shard per stream type.
-Sharding keeps the build under 1 GB of memory and lets a new generator be added as a shard.
+Sharding keeps the build under 1 GB of memory and lets a new generator be added as a shard. The VBA streams add 6,624 more (1,104 seeds × 3 seeding modes,
+minus `Rnd(-0)`, plus the one unseeded stream, each uniform and `NORM.S.INV`) once the index is rebuilt.
+
+## Europe PMC tables (corpus run)
+
+`rngdetect europepmc` screens every table in a local Europe PMC JATS dump: gzipped shards of
+`<article>` elements, by default
+`/media/dan/data/metascience_datasets/datasets/europepmc_oa_fulltext-xml_2026-07-25`, 1,277
+shards with 7.96M articles. Nothing is downloaded.
+
+```bash
+rngdetect build-index --decoy                     # once: same stream types, random seeds nobody types
+rngdetect europepmc --out runs/europepmc --jobs 8                 # all shards, resumable
+rngdetect europepmc --out runs/europepmc_decoy --index ~/.cache/rngdetect/index_decoy --shard-list S
+```
+
+- **Tables** (`sources/jats_tables.py`) are read as XHTML (with `colspan`/`rowspan` expanded) or
+  OASIS tables.
+  - Every numeric column becomes a sequence, plus every row of a table with 8 or more columns.
+  - The leading number of each cell is read: `12.3 ± 4.5`, `0.85 (0.80–0.90)`, `23 (45%)`,
+    unicode minus and thousands separators are handled.
+  - When most cells of a column also carry a second number, after `±` or `(`, that is its own
+    sequence.
+  - Censored values (`<0.001`) and ranges are not numbers.
+  - Precision comes from the printed decimals.
+  - The dump is double-encoded (UTF-8 read as Latin-1 and re-encoded), so a minus sign arrives
+    as `âˆ'` and `±` as `Â±`. `fix_text` re-decodes each such run before parsing. Without that, negative
+    numbers are lost.
+- **Margin**: a corpus run accepts a match only 36 bits beyond its search size (`--margin-bits`),
+  about 10 + log2(4·10⁷ sequences). That keeps the expected number of chance hits across the
+  whole corpus below about 1/1000. Sequences that could not reach that bar even with a perfect
+  match are dropped before matching.
+- **Pipeline**: three stages, so the CPUs and the GPU stay busy at the same time.
+  1. **CPU workers** (half the cores minus 2, nice 10, one math thread each) parse a shard.
+     They prepare each column's fingerprint key ranges and, for coarse columns, its centred
+     correlation query.
+  2. **GPU, main process**:
+     - Fingerprint lookup (`index/gpu_lookup.py`): every shard's sorted keys are resident
+       (~6 GB). Range queries for thousands of columns run as one batched `searchsorted`,
+       bounded to about 7 GB of working memory. The result equals `StreamIndex.query`.
+     - The coarse correlation scan uses a fused Triton kernel (`match/gpu_fused.py`). It
+       compares the leading 64 or fewer values of each coarse column (fewer than half its points
+       usable by fingerprints) with every window of every stream, in fp16 with fp32 sums, and
+       writes out only windows above a precision-based threshold. That takes about 0.8 ms per
+       column on an RTX 5090, against 25 to 40 ms with the unfused batched products.
+     - Columns with fewer than 3 distinct values left after clipping are skipped. Their
+       normalised noise can exceed r = 1 and overflow the candidate buffer.
+  3. **CPU workers** verify candidates in float64. When a column of an article matches, the
+     other columns of that article get a known-seed scan.
+  - Trend-plus-noise matching is not run on tables.
+  - The full corpus takes about 2.6 h, at 800 articles/s.
+- **Output**:
+  - `tables/<shard>.jsonl`: hits, each with `context` giving the pmcid, table, column and rows.
+  - `<shard>.stats.json`: counts per shard.
+  - `<shard>.done`: marks a finished shard, so a rerun resumes.
+  - `manifest/<shard>.jsonl`: supplement and PDF links per article, for the spreadsheet and PDF
+    phases.
+- **Checks**:
+  - `benchmark/plant_jats.py` appends synthetic articles with seeded table columns to a real
+    shard. All 6 are recovered at the corpus margin (NumPy legacy normal and uniform, Python
+    `random.gauss` as `mean ± SD` cells, `default_rng`, and a 12-value column), with no hits
+    among the 300 real articles.
+  - The decoy index measures the chance-hit rate on real shards.
+
+### Reviewing the table hits
+
+    rngdetect review-tables --run runs/europepmc_tables_v2 \
+        --triage runs/europepmc_tables_v2_review.csv --out runs/europepmc_tables_v2_reviewer.html
+
+This builds one self-contained HTML page with no network access, one card per article.
+- The page shows each hit table re-extracted in full from its shard. Matching cells are
+  highlighted, and cells outside rounding are outlined.
+- Click a hit to see its observed and generated values side by side. Each hit also has its
+  replay snippet.
+- The page also shows the caption, footnotes, the paragraphs citing the table, and sentences
+  about simulation.
+- Article context comes from `RUN/review_context.json`.
+- Verdicts are saved in the browser:
+  - Shortcuts: `1`–`5` set a verdict, `j`/`k` move, `n` jumps to the next unreviewed article.
+  - Export them to CSV, and import that CSV to restore them.
+- For localhost access, `.claude/launch.json` defines a `reviewer` static server (port 8765).
 
 Confirmed cases are written up as standalone reproduction folders (published values, a
 replay script, checks) in the sibling folder `../rng-reproductions/`. They do not depend on
