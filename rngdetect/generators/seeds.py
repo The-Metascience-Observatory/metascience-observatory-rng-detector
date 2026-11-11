@@ -24,3 +24,19 @@ def default_seeds(max_sequential: int = 1023) -> list[int]:
             seen.add(s)
             out.append(s)
     return out
+
+
+def decoy_seeds(n: int, rng_seed: int = 20261108) -> list[int]:
+    """n random seeds in [2^24, 2^31) that are not in the default list. A real program is not
+    expected to use any of them, so matches against a decoy index measure the chance-hit rate
+    of a screen. Kept below 2^31 so every generator (R, Stata) accepts them."""
+    import numpy as np
+    taken = set(default_seeds())
+    rng = np.random.default_rng(rng_seed)
+    out: list[int] = []
+    while len(out) < n:
+        s = int(rng.integers(2**24, 2**31 - 1))
+        if s not in taken:
+            taken.add(s)
+            out.append(s)
+    return out

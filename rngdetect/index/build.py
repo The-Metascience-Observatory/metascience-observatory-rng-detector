@@ -28,7 +28,8 @@ def _gen_chunk(args):
 
 
 def _streams_for_spec(spec: StreamSpec, seeds: list[int], length: int, jobs: int) -> np.ndarray:
-    if spec.generator in ("r_mt", "matlab") or spec.generator.startswith("stata_") or jobs <= 1 or len(seeds) < 64:
+    if (spec.generator in ("r_mt", "matlab") or spec.generator.startswith(("stata_", "vba_", "atp_"))
+            or jobs <= 1 or len(seeds) < 64):
         return generate_many(spec, seeds, length)
     chunks = [seeds[i:i + 64] for i in range(0, len(seeds), 64)]
     with Pool(jobs) as pool:
@@ -64,7 +65,7 @@ def build_index(out_dir: Path | None = None, seeds: list[int] | None = None,
     specs = list(specs or STREAM_SPECS)
     fp_length = min(fp_length, raw_length)
 
-    plan = [(spec, [s for s in seeds if s <= spec.max_seed]) for spec in specs]
+    plan = [(spec, spec.index_seeds(seeds)) for spec in specs]
     rows = sum(len(ss) for _, ss in plan)
     streams = np.lib.format.open_memmap(out_dir / "streams.npy", mode="w+", dtype=np.float64,
                                         shape=(rows, raw_length))

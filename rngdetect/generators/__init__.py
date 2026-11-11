@@ -13,12 +13,12 @@ from typing import Callable
 
 import numpy as np
 
-from . import matlab, numpy_legacy, numpy_generator, python_random, r_mt, stata
+from . import atp, matlab, numpy_legacy, numpy_generator, python_random, r_mt, stata, vba
 
 
 @dataclass(frozen=True)
 class StreamSpec:
-    generator: str      # 'numpy_legacy' | 'numpy_pcg64' | 'numpy_mt19937' | 'python_random' | 'r_mt' | 'matlab' | 'stata_mt64' | 'stata_kiss32'
+    generator: str      # 'numpy_legacy' | 'numpy_pcg64' | 'numpy_mt19937' | 'python_random' | 'r_mt' | 'matlab' | 'stata_mt64' | 'stata_kiss32' | 'vba_*' (vba.MODES) | 'atp_win' | 'atp_mac'
     family: str         # 'normal' | 'uniform'
     alignment: str      # 'even' | 'odd' | '' (parity of raw doubles consumed before the block)
     variant: str = ""   # e.g. 'normalvariate'
@@ -39,7 +39,14 @@ class StreamSpec:
     def max_seed(self) -> int:
         return {"numpy_legacy": 2**32 - 1, "numpy_pcg64": 2**63, "numpy_mt19937": 2**63,
                 "python_random": 2**63, "r_mt": 2**31 - 1, "matlab": 2**32 - 1,
-                "stata_mt64": 2**31 - 1, "stata_kiss32": 2**31 - 1}[self.generator]
+                "stata_mt64": 2**31 - 1, "stata_kiss32": 2**31 - 1,
+                **dict.fromkeys(vba.MODES, 2**32 - 1), **atp.MAX_SEED}[self.generator]
+
+    def index_seeds(self, seeds: list[int]) -> list[int]:
+        """The seeds to index for this stream: those within range, and for VBA one per
+        distinct starting state (the unseeded session stream once)."""
+        ok = [s for s in seeds if s <= self.max_seed]
+        return vba.index_seeds(self.generator, ok) if self.generator in vba.MODES else ok
 
     def snippet(self, seed: int) -> str:
         """Human-readable code that reproduces this stream."""
@@ -78,6 +85,18 @@ SNIPPETS = {
     ("stata_kiss32", "uniform", ""): "set seed {seed}; generate x = a + (b-a)*uniform()   // Stata 13 or earlier (kiss32)",
     ("stata_kiss32", "normal", "invnormal"): "set seed {seed}; generate x = m + s*invnorm(uniform())   // Stata 13 or earlier (kiss32)",
     ("stata_kiss32", "normal", ""): "set seed {seed}; generate x = rnormal(m, s)   // Stata 13 or earlier (kiss32)",
+    ("vba_randomize", "uniform", ""): "Rnd -1: Randomize {seed}: x = a + (b - a) * Rnd   ' VBA / Excel macro",
+    ("vba_randomize", "normal", "invnormal"): "Rnd -1: Randomize {seed}: x = m + s * WorksheetFunction.Norm_S_Inv(Rnd)   ' VBA / Excel macro",
+    ("vba_randomize_fresh", "uniform", ""): "Randomize {seed}: x = a + (b - a) * Rnd   ' VBA, first seeding of a fresh session",
+    ("vba_randomize_fresh", "normal", "invnormal"): "Randomize {seed}: x = m + s * WorksheetFunction.Norm_S_Inv(Rnd)   ' VBA, first seeding of a fresh session",
+    ("vba_rnd_neg", "uniform", ""): "x = Rnd(-{seed}) then x = Rnd, Rnd, ...   ' VBA; scaled a + (b - a) * x",
+    ("vba_rnd_neg", "normal", "invnormal"): "x = Rnd(-{seed}) then Rnd, Rnd, ... through WorksheetFunction.Norm_S_Inv   ' VBA",
+    ("vba_fresh", "uniform", ""): "x = a + (b - a) * Rnd   ' VBA with no Randomize or Rnd(-s): every fresh session gives this stream",
+    ("vba_fresh", "normal", "invnormal"): "x = m + s * WorksheetFunction.Norm_S_Inv(Rnd)   ' VBA with no seeding: every fresh session gives this stream",
+    ("atp_win", "uniform", ""): "Data Analysis > Random Number Generation: Uniform between a and b, Random Seed {seed}   ' Excel for Windows, Analysis ToolPak",
+    ("atp_win", "normal", "bisect"): "Data Analysis > Random Number Generation: Normal (mean m, sd s), Random Seed {seed}   ' Excel for Windows, Analysis ToolPak",
+    ("atp_mac", "uniform", ""): "Data Analysis > Random Number Generation: Uniform between a and b, Random Seed {seed}   ' Excel for Mac, Analysis ToolPak",
+    ("atp_mac", "normal", "bisect"): "Data Analysis > Random Number Generation: Normal (mean m, sd s), Random Seed {seed}   ' Excel for Mac, Analysis ToolPak",
 }
 
 STREAM_SPECS: list[StreamSpec] = [
@@ -108,6 +127,10 @@ STREAM_SPECS: list[StreamSpec] = [
     StreamSpec("stata_kiss32", "normal", "", "invnormal"),
     StreamSpec("stata_mt64", "normal", ""),     # rnormal(): needs a Stata export, skipped without one
     StreamSpec("stata_kiss32", "normal", ""),   # rnormal() under kiss32: same export
+    *(StreamSpec(m, fam, "", var) for m in vba.MODES
+      for fam, var in (("uniform", ""), ("normal", "invnormal"))),
+    *(StreamSpec(m, fam, "", var) for m in atp.MODES
+      for fam, var in (("uniform", ""), ("normal", "bisect"))),
 ]
 
 SPEC_BY_NAME = {s.name: s for s in STREAM_SPECS}
@@ -121,6 +144,8 @@ _SINGLE: dict[str, Callable[..., np.ndarray]] = {
     "matlab": matlab.generate,
     "stata_mt64": lambda fam, al, seed, n: stata.generate("mt64", fam, seed, n),
     "stata_kiss32": lambda fam, al, seed, n: stata.generate("kiss32", fam, seed, n),
+    **{m: (lambda mode: lambda fam, al, seed, n: vba.generate(mode, fam, seed, n))(m) for m in vba.MODES},
+    **{m: (lambda mode: lambda fam, al, seed, n: atp.generate(mode, fam, seed, n))(m) for m in atp.MODES},
 }
 
 
@@ -137,6 +162,10 @@ def generate_many(spec: StreamSpec, seeds: list[int], length: int) -> np.ndarray
         return r_mt.generate_many(spec.family, spec.alignment, seeds, length)
     if spec.generator == "matlab":
         return matlab.generate_many(spec.family, spec.alignment, seeds, length)
+    if spec.generator in vba.MODES:                    # vectorised over seeds
+        return vba.generate_many(spec.generator, spec.variant or spec.family, seeds, length)
+    if spec.generator in atp.MODES:                    # vectorised over seeds
+        return atp.generate_many(spec.generator, spec.variant or spec.family, seeds, length)
     if spec.generator.startswith("stata_"):            # vectorised over seeds
         return stata.generate_many(spec.generator[6:], spec.variant or spec.family, seeds, length)
     out = np.empty((len(seeds), length), dtype=np.float64)
