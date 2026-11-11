@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RNG Table Review</title>
+<style>
+:root {
+  --bg: #f7f7f5; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e2e1dc;
+  --accent: #2f5bd3; --sel: #e8eefc; --warn: #c2410c; --bad: #b91c1c; --ok: #15803d;
+  --catC: #b91c1c; --catB: #b45309; --catA: #4b5563; --mark: #fff3b0;
+  --h0: #fde2a7; --h1: #c7e3fb; --h2: #cdeccf; --h3: #f6cde0; --h4: #ddd3fa; --h5: #fbd6c4; --h6: #c9efec; --h7: #e8e2b8;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9b9a93; --line: #34332f;
+  --accent: #7ea2ff; --sel: #26324f; --warn: #fb923c; --bad: #f87171; --ok: #4ade80;
+  --catC: #f87171; --catB: #fbbf24; --catA: #9ca3af; --mark: #5c4d12;
+  --h0: #5a4313; --h1: #173c5c; --h2: #1d4a24; --h3: #5a1f3a; --h4: #3b2d6b; --h5: #5c2d16; --h6: #134542; --h7: #48431a;
+} }
+:root[data-theme="dark"] {
+  --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9b9a93; --line: #34332f;
+  --accent: #7ea2ff; --sel: #26324f; --warn: #fb923c; --bad: #f87171; --ok: #4ade80;
+  --catC: #f87171; --catB: #fbbf24; --catA: #9ca3af; --mark: #5c4d12;
+  --h0: #5a4313; --h1: #173c5c; --h2: #1d4a24; --h3: #5a1f3a; --h4: #3b2d6b; --h5: #5c2d16; --h6: #134542; --h7: #48431a;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+a { color: var(--accent); }
+button, select, input, textarea { font: inherit; color: inherit; }
+button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.app { display: grid; grid-template-columns: 320px 1fr; height: 100vh; }
+.side { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
+.side header { padding: 12px; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
+.side h1 { font-size: 15px; margin: 0; }
+.progress { font-size: 12px; color: var(--muted); }
+.bar { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
+.bar > div { height: 100%; background: var(--ok); }
+.filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.filters select, .filters input { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
+.filters input { flex: 1; min-width: 120px; }
+.list { overflow-y: auto; flex: 1; }
+.item { padding: 8px 12px; border-bottom: 1px solid var(--line); cursor: pointer; display: grid; grid-template-columns: 22px 1fr auto; gap: 8px; align-items: start; }
+.item:hover { background: var(--bg); }
+.item.cur { background: var(--sel); }
+.item .t { font-size: 12.5px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.item .m { font-size: 11.5px; color: var(--muted); }
+.cat { font-weight: 700; font-size: 12px; width: 20px; height: 20px; border-radius: 4px; display: inline-grid; place-items: center; border: 1.5px solid currentColor; }
+.cat.C { color: var(--catC); } .cat.B { color: var(--catB); } .cat.A { color: var(--catA); }
+.badge { font-size: 11px; padding: 1px 6px; border-radius: 10px; border: 1px solid var(--line); white-space: nowrap; color: var(--muted); }
+.badge.done { color: var(--ok); border-color: var(--ok); }
+.side footer { padding: 10px 12px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.side footer input[type=text] { width: 110px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
+.main { overflow-y: auto; padding: 18px 24px 80px; min-width: 0; }
+.head h2 { margin: 0 0 4px; font-size: 18px; }
+.head .meta { color: var(--muted); font-size: 13px; display: flex; flex-wrap: wrap; gap: 12px; }
+.note { margin-top: 8px; padding: 8px 10px; border-left: 3px solid var(--warn); background: var(--panel); font-size: 13px; }
+.review { position: sticky; top: -18px; z-index: 5; background: var(--bg); padding: 10px 0; margin: 10px 0 6px; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
+.verdicts { display: flex; flex-wrap: wrap; gap: 6px; }
+.verdicts kbd { font-size: 10px; opacity: .7; margin-right: 4px; }
+.review .row2 { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; }
+.review textarea { flex: 1; min-width: 200px; min-height: 34px; height: 34px; resize: vertical; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+.review select { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 6px; }
+section.tbl { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin: 14px 0; padding: 12px; }
+section.tbl h3 { margin: 0 0 4px; font-size: 15px; }
+.cap { font-size: 13px; margin-bottom: 4px; }
+.foot { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+.scroll { overflow: auto; max-height: 520px; border: 1px solid var(--line); border-radius: 6px; }
+table.grid { border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+table.grid td { border: 1px solid var(--line); padding: 2px 6px; white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+table.grid tr.hd td { font-weight: 600; background: var(--bg); position: sticky; top: 0; }
+table.grid td.rn { color: var(--muted); background: var(--bg); text-align: right; }
+table.grid td.off { outline: 2px solid var(--bad); outline-offset: -2px; }
+table.grid td.clip { opacity: .45; text-decoration: line-through; }
+table.grid.focus td.hl:not(.f) { background: transparent !important; }
+.hits { display: grid; gap: 10px; margin-top: 12px; }
+.hit { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; cursor: pointer; }
+.hit.f { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.hit .top { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 12.5px; }
+.sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; border: 1px solid var(--line); }
+.hit code { font-size: 12px; background: var(--bg); padding: 2px 6px; border-radius: 4px; display: inline-block; margin-top: 6px; word-break: break-all; }
+.cmp { margin-top: 6px; display: none; }
+.hit.f .cmp { display: block; }
+.cmp table { border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.cmp td, .cmp th { padding: 1px 8px; border-bottom: 1px solid var(--line); text-align: right; }
+.cmp tr.off td { color: var(--bad); } .cmp tr.clip td { opacity: .45; }
+.ctx { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-top: 14px; font-size: 13px; }
+.ctx h3 { margin: 0 0 6px; font-size: 14px; }
+.ctx p { margin: 0 0 8px; }
+mark { background: var(--mark); color: inherit; border-radius: 2px; }
+.muted { color: var(--muted); }
+.copy { font-size: 11px; padding: 1px 6px; margin-left: 6px; }
+@media (max-width: 800px) {
+  .app { grid-template-columns: 1fr; height: auto; }
+  .side { max-height: 45vh; }
+  .main { padding: 12px 16px 60px; }
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <header>
+      <h1>RNG table review</h1>
+      <div class="progress" id="prog"></div>
+      <div class="bar"><div id="progbar" style="width:0"></div></div>
+      <div class="filters">
+        <select id="fcat"><option value="">all categories</option><option>C</option><option>B</option><option>A</option></select>
+        <select id="fstat"><option value="">all</option><option value="todo">unreviewed</option><option value="done">reviewed</option></select>
+        <input id="fq" placeholder="search pmcid, title, seed">
+      </div>
+    </header>
+    <div class="list" id="list"></div>
+    <footer>
+      <input type="text" id="reviewer" placeholder="reviewer">
+      <button id="exp">Export CSV</button>
+      <button id="imp">Import CSV</button>
+      <input type="file" id="impf" accept=".csv,text/csv" hidden>
+      <button id="theme" title="toggle theme">◐</button>
+    </footer>
+  </aside>
+  <main class="main" id="main"></main>
+</div>
+<script>
+const DATA = /*__DATA__*/null;
+const VERDICTS = [
+  ["real_data", "Seeded output presented as real data"],
+  ["disclosed_sim", "Disclosed or legitimate simulation"],
+  ["random_algo", "Legitimate random algorithm use"],
+  ["artefact", "Parse artefact / false positive"],
+  ["unsure", "Unsure"],
+];
+const VLABEL = Object.fromEntries(VERDICTS);
+const KEY = "rngreview:" + DATA.run;
+const arts = DATA.articles;
+const byId = Object.fromEntries(arts.map(a => [a.pmcid, a]));
+let reviews = {}, cur = null, focusHit = null;
+
+function load() { try { reviews = JSON.parse(localStorage.getItem(KEY) || "{}") || {}; } catch (e) { reviews = {}; } }
+function save() { try { localStorage.setItem(KEY, JSON.stringify(reviews)); } catch (e) {} }
+function getReviewer() { try { return localStorage.getItem("rngreview:who") || ""; } catch (e) { return ""; } }
+function setReviewer(v) { try { localStorage.setItem("rngreview:who", v); } catch (e) {} }
+
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const KW = /(simulat\w*|synthetic|random\w*|generat\w*|hypothetic\w*|seed\w*|artificial(?:ly)?|assumed|illustrat\w*)/gi;
+const markKw = s => esc(s).replace(KW, "<mark>$1</mark>");
+const fmt = (x, d = 4) => (x === null || x === undefined) ? "" : (Math.abs(x) >= 1e5 || (x !== 0 && Math.abs(x) < 1e-4) ? x.toExponential(3) : (+x.toFixed(d)).toString());
+
+function filtered() {
+  const c = document.getElementById("fcat").value, st = document.getElementById("fstat").value;
+  const q = document.getElementById("fq").value.trim().toLowerCase();
+  return arts.filter(a => (!c || a.category === c)
+    && (!st || (st === "done") === !!(reviews[a.pmcid] && reviews[a.pmcid].verdict))
+    && (!q || (a.pmcid + " " + a.title + " " + a.journal + " " + a.seeds.join(" ")).toLowerCase().includes(q)));
+}
+
+function renderList() {
+  const list = document.getElementById("list");
+  list.innerHTML = filtered().map(a => {
+    const r = reviews[a.pmcid];
+    const cat = (r && r.category) || a.category;
+    const b = r && r.verdict ? `<span class="badge done">${esc(VLABEL[r.verdict] ? r.verdict.replace("_", " ") : r.verdict)}</span>` : `<span class="badge">todo</span>`;
+    return `<div class="item${a.pmcid === cur ? " cur" : ""}" data-p="${a.pmcid}"><span class="cat ${cat}">${cat}</span>
+      <div><div class="t">${esc(a.title || a.pmcid)}</div><div class="m">${a.pmcid} · ${esc(a.year)} · ${a.n_hits} cols · ${a.total_bits} bits</div></div>${b}</div>`;
+  }).join("") || `<div class="item"><span></span><div class="m">no articles match</div></div>`;
+  const done = arts.filter(a => reviews[a.pmcid] && reviews[a.pmcid].verdict).length;
+  document.getElementById("prog").textContent = `${done} / ${arts.length} articles reviewed · ${DATA.n_hits} hit columns`;
+  document.getElementById("progbar").style.width = (100 * done / arts.length) + "%";
+  const el = list.querySelector(".item.cur"); if (el) el.scrollIntoView({block: "nearest"});
+}
+
+function renderTable(t, a) {
+  if (!t.cells) return `<p class="muted">Table not found in the shard; only the hit values below are available.</p>`;
+  const marks = {};   // "r,c" -> [{hit, k}]
+  t.hits.forEach((hi, j) => {
+    const h = a.hits[hi];
+    (h.cells || []).forEach((rc, k) => { if (rc) (marks[rc[0] + "," + rc[1]] ||= []).push({hi, j, k}); });
+  });
+  const rows = t.cells.map((row, i) => {
+    const tds = row.map((c, jj) => {
+      const m = marks[i + "," + jj];
+      if (!m) return `<td title="${esc(c)}">${esc(c)}</td>`;
+      const h = a.hits[m[0].hi];
+      const cls = ["hl"]; if (m.some(x => x.hi === focusHit)) cls.push("f");
+      if (m.some(x => a.hits[x.hi].off[x.k])) cls.push("off");
+      if (m.some(x => a.hits[x.hi].clipped.includes(x.k))) cls.push("clip");
+      const tip = m.map(x => { const hh = a.hits[x.hi]; return `${hh.family_name} ${hh.dist} seed ${hh.seed}: generated ${fmt(hh.generated[x.k], 6)}`; }).join("\n");
+      return `<td class="${cls.join(" ")}" style="background:var(--h${m[0].j % 8})" title="${esc(c + "\n" + tip)}">${esc(c)}</td>`;
+    }).join("");
+    return `<tr class="${i < t.header_rows ? "hd" : ""}"><td class="rn">${i + 1}</td>${tds}</tr>`;
+  }).join("");
+  return `<div class="scroll"><table class="grid${focusHit !== null && t.hits.includes(focusHit) ? " focus" : ""}">${rows}</table></div>`;
+}
+
+function renderHit(h, hi, j) {
+  const resid = h.observed.map((o, k) => `<tr class="${h.off[k] ? "off" : ""}${h.clipped.includes(k) ? " clip" : ""}"><td>${k + 1}</td><td>${fmt(o, 6)}</td><td>${fmt(h.generated[k], 6)}</td><td>${fmt(o - h.generated[k], 6)}</td></tr>`).join("");
+  const nOff = h.off.filter(Boolean).length;
+  return `<div class="hit${hi === focusHit ? " f" : ""}" data-h="${hi}">
+    <div class="top"><span class="sw" style="background:var(--h${j % 8})"></span>
+      <b>${esc(h.column)}</b><span>${esc(h.axis)}${h.part === "second" ? " (2nd number)" : ""}</span>
+      <span>${esc(h.family_name)} ${esc(h.dist)} · seed <b>${h.seed}</b> · offset ${h.offset}</span>
+      <span>n ${h.n} · <b>${h.bits}</b> bits · chance 10<sup>${h.log10_chance}</sup> · tier ${h.tier}</span>
+      <span>r ${h.r.toFixed(8)} · max resid ${fmt(h.max_resid, 6)}</span>
+      ${nOff ? `<span style="color:var(--bad)">${nOff} outside rounding</span>` : ""}
+      ${h.clipped.length ? `<span class="muted">${h.clipped.length} clipped</span>` : ""}</div>
+    <code>${esc(h.snippet)}  # offset ${h.offset}, n ${h.n}, value = ${fmt(h.a, 6)} + ${fmt(h.b, 6)} × draw</code><button class="copy" data-copy="${hi}">copy</button>
+    <div class="cmp"><table><tr><th>#</th><th>observed</th><th>generated</th><th>diff</th></tr>${resid}</table></div>
+  </div>`;
+}
+
+function renderMain() {
+  const a = byId[cur]; const main = document.getElementById("main");
+  if (!a) { main.innerHTML = `<p class="muted">Select an article.</p>`; return; }
+  const r = reviews[a.pmcid] || {};
+  const pmcNum = a.pmcid.replace("PMC", "");
+  const tables = a.tables.map(t => `<section class="tbl"><h3>${esc(t.label || t.table_id)}</h3>
+      <div class="cap">${markKw(t.caption)}</div>${t.foot ? `<div class="foot">${markKw(t.foot)}</div>` : ""}
+      ${renderTable(t, a)}<div class="hits">${t.hits.map((hi, j) => renderHit(a.hits[hi], hi, j)).join("")}</div></section>`).join("");
+  main.innerHTML = `
+    <div class="head"><h2>${esc(a.title || a.pmcid)}</h2>
+      <div class="meta"><span class="cat ${a.category}">${a.category}</span><span>${esc(a.journal)}</span><span>${esc(a.year)}</span>
+        <a href="https://europepmc.org/article/PMC/${a.pmcid}" target="_blank" rel="noopener">${a.pmcid} on Europe PMC</a>
+        <a href="https://europepmc.org/articles/${a.pmcid}/pdf/render" target="_blank" rel="noopener">PDF</a>
+        <a href="https://www.ncbi.nlm.nih.gov/pmc/articles/${a.pmcid}/" target="_blank" rel="noopener">PMC</a>
+        <span>${a.n_hits} columns · ${a.total_bits} bits · ${esc(a.seeds.join(", "))}</span></div>
+      <div class="note"><b>Automated triage:</b> ${esc(a.category_label || "none")}${a.auto_note ? " — " + esc(a.auto_note) : ""}</div></div>
+    <div class="review">
+      <div class="verdicts">${VERDICTS.map(([k, l], i) => `<button data-v="${k}" class="${r.verdict === k ? "on" : ""}"><kbd>${i + 1}</kbd>${l}</button>`).join("")}</div>
+      <div class="row2"><select id="rcat" title="category after review">
+          <option value="">category: keep ${a.category}</option>${["C", "B", "A"].map(c => `<option value="${c}"${r.category === c ? " selected" : ""}>category ${c}</option>`).join("")}</select>
+        <textarea id="rnote" placeholder="note (what you checked, why)">${esc(r.note || "")}</textarea>
+        <button id="next" title="next unreviewed (n)">Next unreviewed →</button></div>
+    </div>
+    ${tables}
+    <div class="ctx"><h3>Paragraphs citing the table</h3>${a.table_refs.length ? a.table_refs.map(p => `<p>${markKw(p)}</p>`).join("") : `<p class="muted">none found</p>`}
+      <h3>Sentences on simulation, randomness, synthetic data</h3>${a.keyword_sentences.length ? a.keyword_sentences.map(p => `<p>${markKw(p)}</p>`).join("") : `<p class="muted">none found</p>`}</div>`;
+}
+
+function setReview(patch) {
+  const prev = reviews[cur] || {};
+  reviews[cur] = {...prev, ...patch, reviewer: document.getElementById("reviewer").value.trim(), time: new Date().toISOString()};
+  save(); renderList();
+}
+function select(p) { cur = p; focusHit = null; renderList(); renderMain(); document.getElementById("main").scrollTop = 0; try { location.hash = p; } catch (e) {} }
+function move(d) { const f = filtered(); const i = f.findIndex(a => a.pmcid === cur); const n = f[Math.max(0, Math.min(f.length - 1, i + d))]; if (n) select(n.pmcid); }
+function nextTodo() {
+  const f = filtered(); const i = f.findIndex(a => a.pmcid === cur);
+  const n = f.slice(i + 1).concat(f.slice(0, i + 1)).find(a => !(reviews[a.pmcid] && reviews[a.pmcid].verdict));
+  if (n) select(n.pmcid);
+}
+
+const CSV_COLS = ["pmcid", "verdict", "category", "auto_category", "note", "reviewer", "time", "title"];
+function csvCell(v) { v = String(v ?? ""); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+function exportCsv() {
+  const lines = [CSV_COLS.join(",")];
+  for (const a of arts) {
+    const r = reviews[a.pmcid]; if (!r) continue;
+    lines.push([a.pmcid, r.verdict, r.category || a.category, a.category, r.note, r.reviewer, r.time, a.title].map(csvCell).join(","));
+  }
+  const blob = new Blob([lines.join("\n") + "\n"], {type: "text/csv"});
+  const u = URL.createObjectURL(blob); const l = document.createElement("a");
+  l.href = u; l.download = "europepmc_tables_v2_verdicts.csv"; document.body.appendChild(l); l.click(); l.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 1000);
+}
+function parseCsv(text) {
+  const rows = []; let row = [], f = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; }
+    else if (c === '"') q = true;
+    else if (c === ",") { row.push(f); f = ""; }
+    else if (c === "\n" || c === "\r") { if (c === "\r" && text[i + 1] === "\n") i++; row.push(f); rows.push(row); row = []; f = ""; }
+    else f += c;
+  }
+  if (f || row.length) { row.push(f); rows.push(row); }
+  return rows.filter(r => r.some(x => x !== ""));
+}
+function importCsv(text) {
+  const rows = parseCsv(text); const head = rows.shift() || []; const ix = n => head.indexOf(n);
+  let n = 0;
+  for (const r of rows) {
+    const p = r[ix("pmcid")]; if (!byId[p]) continue;
+    const cat = r[ix("category")]; const auto = byId[p].category;
+    reviews[p] = {verdict: r[ix("verdict")] || undefined, category: cat && cat !== auto ? cat : "", note: r[ix("note")] || "",
+                  reviewer: r[ix("reviewer")] || "", time: r[ix("time")] || ""};
+    n++;
+  }
+  save(); renderList(); renderMain(); alert(`Imported ${n} reviews.`);
+}
+
+document.getElementById("list").addEventListener("click", e => { const it = e.target.closest(".item[data-p]"); if (it) select(it.dataset.p); });
+["fcat", "fstat"].forEach(id => document.getElementById(id).addEventListener("change", renderList));
+document.getElementById("fq").addEventListener("input", renderList);
+document.getElementById("exp").addEventListener("click", exportCsv);
+document.getElementById("imp").addEventListener("click", () => document.getElementById("impf").click());
+document.getElementById("impf").addEventListener("change", e => { const f = e.target.files[0]; if (f) f.text().then(importCsv); e.target.value = ""; });
+document.getElementById("reviewer").addEventListener("change", e => setReviewer(e.target.value.trim()));
+document.getElementById("theme").addEventListener("click", () => {
+  const r = document.documentElement; const dark = r.dataset.theme ? r.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  r.dataset.theme = dark ? "light" : "dark";
+});
+document.getElementById("main").addEventListener("click", e => {
+  const v = e.target.closest("button[data-v]"); if (v) { setReview({verdict: v.dataset.v}); renderMain(); return; }
+  if (e.target.id === "next") { nextTodo(); return; }
+  const cp = e.target.closest("button[data-copy]");
+  if (cp) { const h = byId[cur].hits[+cp.dataset.copy]; try { navigator.clipboard.writeText(h.snippet); cp.textContent = "copied"; } catch (err) {} return; }
+  const h = e.target.closest(".hit[data-h]");
+  if (h) { const k = +h.dataset.h; focusHit = focusHit === k ? null : k; const y = document.getElementById("main").scrollTop; renderMain(); document.getElementById("main").scrollTop = y; }
+});
+document.getElementById("main").addEventListener("change", e => {
+  if (e.target.id === "rcat") setReview({category: e.target.value});
+  if (e.target.id === "rnote") setReview({note: e.target.value});
+});
+document.addEventListener("keydown", e => {
+  if (e.target.matches("input, textarea, select")) return;
+  if (e.key === "j") move(1); else if (e.key === "k") move(-1); else if (e.key === "n") nextTodo();
+  else if (/^[1-5]$/.test(e.key) && cur) { setReview({verdict: VERDICTS[+e.key - 1][0]}); renderMain(); }
+});
+
+load();
+document.getElementById("reviewer").value = getReviewer();
+const start = (location.hash || "").slice(1);
+select(byId[start] ? start : (arts.find(a => !(reviews[a.pmcid] && reviews[a.pmcid].verdict)) || arts[0]).pmcid);
+</script>
+</body>
+</html>

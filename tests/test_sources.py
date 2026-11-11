@@ -114,3 +114,58 @@ def test_tabular_adapter(figure_files, small_index_dir):
         found = _seeds_found(seqs, ix)
         assert any(seed == SEED and fam_ == "normal" for seed, fam_, _, _, _ in found)
         assert any(seed == SEED and fam_ == "uniform" for seed, fam_, _, _, _ in found)
+
+
+def _speckled_scan(h=300, w=300, seed=0):
+    """A CT/MRI-like image: dark background, a grey 'body' with bright round specks."""
+    import cv2
+    rng = np.random.default_rng(seed)
+    img = np.zeros((h, w, 3), np.uint8)
+    cv2.circle(img, (w // 2, h // 2), int(0.42 * min(h, w)), (90, 90, 90), -1)
+    img = np.clip(img.astype(int) + rng.normal(0, 12, img.shape), 0, 255).astype(np.uint8)
+    for _ in range(60):
+        r = rng.uniform(-0.35, 0.35, 2) * min(h, w)
+        cv2.circle(img, (int(w / 2 + r[0]), int(h / 2 + r[1])), 3, (235, 235, 235), -1)
+    return img
+
+
+def test_dark_background_image_is_not_screened():
+    """CT, MRI and fluorescence images have a dark modal colour; bright specks must not become markers."""
+    from rngdetect.sources import raster
+    raster.SKIPPED.clear()
+    seqs = raster.extract_array(_speckled_scan(), "pdf_image", "x.pdf", "page 1 image 1")
+    assert seqs == []
+    assert raster.SKIPPED == [("page 1 image 1", "dark_background")]
+
+
+def test_scan_panel_beside_a_plot_keeps_only_the_plot(figure_files):
+    """A composite figure on a white page: a speckled grey scan panel next to a real scatter. The
+    specks fail the canvas test (their box is mostly ink); the scatter's markers still pass."""
+    import cv2
+    from rngdetect.sources import raster
+    files, _ = figure_files
+    plot = cv2.cvtColor(cv2.imread(files["png_sparse"]), cv2.COLOR_BGR2RGB)
+    scan = _speckled_scan(plot.shape[0], plot.shape[0], seed=1)
+    scan[:, :] = np.where(scan.sum(axis=2, keepdims=True) < 30, 120, scan)   # grey surround, no black
+    page = np.full((plot.shape[0] + 40, plot.shape[1] + scan.shape[1] + 60, 3), 255, np.uint8)
+    page[20:20 + plot.shape[0], 20:20 + plot.shape[1]] = plot
+    page[20:20 + scan.shape[0], 40 + plot.shape[1]:40 + plot.shape[1] + scan.shape[1]] = scan
+    seqs = raster.extract_array(page, "pdf_image", "x.pdf", "page 1 image 1")
+    ok = [s for s in seqs if s.provenance.extra.get("plausible") and s.provenance.axis == "x"]
+    assert len([s for s in ok if len(s) >= 28]) == 3                     # the three plot series
+    x0 = 40 + plot.shape[1]
+    assert not any(np.median(s.values if s.provenance.axis == "x" else []) > x0 for s in ok if len(s) >= 8)
+
+
+def test_region_tone_separates_canvas_from_scan(figure_files):
+    import cv2
+    from rngdetect.sources import raster
+    files, _ = figure_files
+    plot = cv2.cvtColor(cv2.imread(files["png_sparse"]), cv2.COLOR_BGR2RGB)
+    white = np.array([248, 248, 248])
+    h, w = plot.shape[:2]
+    frac_plot, _ = raster.region_tone(plot, white, (0.2 * w, 0.2 * h, 0.8 * w, 0.8 * h))
+    scan = _speckled_scan(200, 200)
+    scan[scan.sum(axis=2) < 30] = 120
+    frac_scan, _ = raster.region_tone(scan, white, (50, 50, 150, 150))
+    assert frac_plot > 0.8 and frac_scan < raster.TONE_MIN_BG_FRACTION

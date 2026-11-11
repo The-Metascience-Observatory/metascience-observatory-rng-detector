@@ -125,10 +125,17 @@ def _image_array(doc, page, info) -> np.ndarray | None:
     return arr
 
 
-def extract(path: str | Path, include_images: bool = True, max_pages: int = MAX_PAGES) -> list[Sequence]:
+def extract(path: str | Path, include_images: bool = True, max_pages: int = MAX_PAGES,
+            include_tables: bool = True) -> list[Sequence]:
     path = str(path)
     doc = fitz.open(path)
     out: list[Sequence] = []
+    if include_tables:                        # text tables, which carry no drawn markers
+        from .fulltext_tables import extract_pdf_tables
+        try:
+            out.extend(extract_pdf_tables(doc, path, max_pages))
+        except Exception:  # noqa: BLE001
+            pass
     for pno in range(min(len(doc), max_pages)):
         page = doc[pno]
         try:

@@ -43,6 +43,24 @@ GPU_BATCH = 4096              # sequences per GPU call
 
 _W: dict = {}                 # per-worker state
 
+# A device fault (illegal address, Xid 13) leaves the process's CUDA context unusable: every later
+# GPU call fails. The runner then stops queuing work, lets in-flight verification finish, and raises
+# GpuFault; the CLI exits with GPU_FAULT_EXIT so its systemd unit restarts it (RestartForceExitStatus)
+# and resume picks up the unfinished units on a fresh context. A unit that has faulted
+# GPU_FAULT_LIMIT times is then screened without the GPU (CPU fingerprint lookup, no coarse scan) and
+# flagged `coarse_scan_skipped` in its stats, so one bad unit cannot stall the run.
+GPU_FAULT_EXIT = 75
+GPU_FAULT_LIMIT = 2
+
+
+class GpuFault(RuntimeError):
+    pass
+
+
+def _is_device_fault(e: BaseException) -> bool:
+    t = f"{type(e).__name__}: {e}"
+    return "AcceleratorError" in t or "CUDA error" in t or "cudaError" in t
+
 
 def _iter_articles(path: Path):
     here = Path(__file__).resolve().parents[3]
@@ -120,7 +138,7 @@ def _hit_record(hit, seq, shard: str) -> dict:
     d["context"] = {"pmcid": ex.get("pmcid"), "shard": shard, "table_id": ex.get("table_id"),
                     "table_label": ex.get("table_label"), "caption": ex.get("caption"),
                     "col": ex.get("col"), "row": ex.get("row"), "part": ex.get("part"), "rows": ex.get("rows")}
-    for k in ("file", "sheet", "cells"):          # supplementary spreadsheets (corpus/pmc_sheets.py)
+    for k in ("file", "sheet", "cells", "paper"):   # spreadsheets (corpus/pmc_sheets.py), file sets (corpus/fileset.py)
         if ex.get(k) is not None:
             d["context"][k] = ex[k]
     return d
@@ -202,6 +220,9 @@ def gpu_candidates(seqs: list[tuple], fp, fused) -> tuple[list, list]:
 
 
 # ------------------------------------------------------------------ stage 3 (CPU worker)
+OTHER_COLUMNS_MAX = 300   # per matched article: columns given the full scan of the matched seed's streams
+
+
 def verify_shard(task: tuple) -> dict:
     shard, seqs, fp_c, corr_c = task
     from ..match.evidence import search_bits
@@ -235,16 +256,25 @@ def verify_shard(task: tuple) -> dict:
                 matched.add(i)
         except Exception:  # noqa: BLE001
             n_err += 1
-    for art, seeds in seeds_by_article.items():       # other columns of a matched article: that seed in full
+    # Other columns of a matched article: that seed's streams in full. Every column already had the
+    # fingerprint lookup and the coarse scan, so this is an add-on, and it is CPU work per column x stream:
+    # an article with tens of thousands of spreadsheet columns took hours and >15 GB in one worker. So
+    # only columns from a file that holds a match are scanned, at most OTHER_COLUMNS_MAX per article;
+    # the rest are counted, not dropped silently.
+    n_other_skipped = 0
+    for art, seeds in seeds_by_article.items():
         ids = index.stream_ids_for_seeds(seeds)
-        for i, s in by_article[art]:
-            if i in matched:
-                continue
+        files = {s.provenance.file for i, s in by_article[art] if i in matched}
+        rest = [(i, s) for i, s in by_article[art] if i not in matched]
+        same = [(i, s) for i, s in rest if s.provenance.file in files]
+        n_other_skipped += len(rest) - min(len(same), OTHER_COLUMNS_MAX)
+        for i, s in same[:OTHER_COLUMNS_MAX]:
             for b in scan_streams(s, index, ids):
                 hits.append(_hit_record(hit_from_block(s, b, index), s, shard))
                 matched.add(i)
     return {"shard": shard, "hits": hits, "verify_seconds": round(time.time() - t0, 2), "verify_errors": n_err,
-            "fp_candidates": int(sum(len(c) for c in fp_c)), "corr_candidates": int(sum(len(c) for c in corr_c))}
+            "fp_candidates": int(sum(len(c) for c in fp_c)), "corr_candidates": int(sum(len(c) for c in corr_c)),
+            "other_columns_skipped": n_other_skipped}
 
 
 def list_shards(corpus: Path, only: list[str] | None = None) -> list[Path]:
@@ -262,6 +292,21 @@ def run(out_dir: Path, corpus: Path = DEFAULT_CORPUS, shards: list[str] | None =
     units = [(_shard_name(p), (str(p), str(out_dir), max_articles)) for p in paths]
     return run_units(Path(out_dir), units, parse_shard, "tables", {"corpus": str(corpus), "max_articles": max_articles},
                      jobs=jobs, index_dir=index_dir, margin=margin, gpu=gpu, nice=nice, log=log)
+
+
+MIN_FREE_GB = 12.0     # below this much available memory, no new units are queued
+ABORT_FREE_GB = 8.0    # below this the run stops (earlyoom acts at ~6.4 GB on this machine); a rerun resumes
+
+
+def mem_available_gb() -> float:
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / 1048576
+    except OSError:
+        pass
+    return float("inf")
 
 
 def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: str, run_info: dict,
@@ -285,6 +330,13 @@ def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: s
             os.nice(nice)
         except OSError:
             pass
+    faults = {u[0]: int((tdir / f"{u[0]}.gpu_faults").read_text() or 0)
+              for u in todo_paths if (tdir / f"{u[0]}.gpu_faults").exists()}
+    cpu_only = {u for u, n in faults.items() if n >= GPU_FAULT_LIMIT}
+    if cpu_only:
+        log(f"{len(cpu_only)} unit(s) faulted the GPU {GPU_FAULT_LIMIT}x: screening them without it "
+            f"(no coarse scan): {', '.join(sorted(cpu_only)[:10])}")
+    gpu_dead: list[str] = []      # the unit whose GPU call faulted; the context is unusable after it
     if gpu:
         from ..index.gpu_lookup import GpuFingerprints
         from ..match.gpu_fused import FusedCorrelation
@@ -305,13 +357,23 @@ def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: s
         parsing: list = []
         verifying: dict = {}          # shard -> (async result, stats, gpu seconds)
 
-        def submit_parse():
-            p = next(it, None)
-            if p is not None:
+        def top_up():
+            """Keep up to jobs + 2 units in flight (a bounded look-ahead keeps parsed sequences in memory
+            small). Memory guard: with less than MIN_FREE_GB available nothing new is queued, so the
+            units in flight finish and free theirs; below ABORT_FREE_GB the run stops cleanly (finished
+            units are kept and a rerun resumes) instead of pushing the machine into swap or the OOM killer."""
+            while len(parsing) + len(verifying) < jobs + 2 and not gpu_dead:
+                avail = mem_available_gb()
+                if avail < ABORT_FREE_GB:
+                    raise MemoryError(f"only {avail:.1f} GB of memory available; stopping (rerun to resume)")
+                if avail < MIN_FREE_GB and (parsing or verifying):
+                    return
+                p = next(it, None)
+                if p is None:
+                    return
                 parsing.append(pool.apply_async(parse_fn, (p[1],)))
 
-        for _ in range(jobs + 2):          # bounded look-ahead keeps parsed sequences in memory small
-            submit_parse()
+        top_up()
         while parsing or verifying:
             progressed = False
             done_p = [r for r in parsing if r.ready()]
@@ -320,9 +382,16 @@ def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: s
                 progressed = True
                 res = r.get()
                 shard, st = res["shard"], res["stats"]
+                if gpu_dead:
+                    continue              # not screened: no .done, the restarted run resumes it
                 tg = time.time()
                 if "error" in st or not res["seqs"]:
                     fp_c = corr_c = [[] for _ in res["seqs"]]
+                elif gpu and shard in cpu_only:
+                    fp_c = [[(c.support, c.stream_id, c.offset) for c in index.query(q[1], q[2])]
+                            for q in res["seqs"]]
+                    corr_c = [[] for _ in res["seqs"]]
+                    st["coarse_scan_skipped"] = f"GPU faulted {faults[shard]}x on this unit"
                 else:
                     try:
                         if gpu:
@@ -332,19 +401,25 @@ def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: s
                                     for q in res["seqs"]]
                             corr_c = [[] for _ in res["seqs"]]
                     except Exception as e:  # noqa: BLE001
+                        if gpu and _is_device_fault(e):
+                            n = faults.get(shard, 0) + 1
+                            (tdir / f"{shard}.gpu_faults").write_text(str(n))
+                            gpu_dead.append(shard)
+                            log(f"GPU fault on {shard} (#{n} for this unit): {type(e).__name__}: "
+                                f"{str(e).splitlines()[0]}; finishing in-flight units, then stopping for a restart")
+                            continue
                         st["error"] = f"gpu: {type(e).__name__}: {e}"
                         st["traceback"] = traceback.format_exc()
                         fp_c = corr_c = [[] for _ in res["seqs"]]
                 gs = round(time.time() - tg, 2)
                 verifying[shard] = (pool.apply_async(verify_shard, ((shard, res["seqs"], fp_c, corr_c),)), st, gs)
-                if len(parsing) + len(verifying) < jobs + 2:
-                    submit_parse()
             for shard in [s for s, v in verifying.items() if v[0].ready()]:
                 progressed = True
                 r, st, gs = verifying.pop(shard)
                 v = r.get()
                 hits = v["hits"]
-                st.update({k: v[k] for k in ("verify_seconds", "verify_errors", "fp_candidates", "corr_candidates")})
+                st.update({k: v[k] for k in ("verify_seconds", "verify_errors", "fp_candidates", "corr_candidates",
+                                             "other_columns_skipped")})
                 st["gpu_seconds"] = gs
                 st["hits"] = len(hits)
                 with open(tdir / f"{shard}.jsonl.tmp", "w") as f:
@@ -366,10 +441,11 @@ def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: s
                     + (f"  ERROR {st['error']}" if "error" in st else "")
                     + f" | total {totals['articles']} articles, {totals['hits']} hits, "
                     f"{totals['articles'] / max(el, 1e-9):.0f} articles/s")
-                if len(parsing) + len(verifying) < jobs + 2:
-                    submit_parse()
+            top_up()
             if not progressed:
                 time.sleep(0.05)
     totals["seconds"] = round(time.time() - t0, 1)
+    if gpu_dead:
+        raise GpuFault(f"CUDA context lost on unit {gpu_dead[0]} after {totals['shards']} units; rerun to resume")
     return totals
 

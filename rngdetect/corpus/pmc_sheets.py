@@ -1,0 +1,242 @@
+"""Screen the supplementary spreadsheets (xlsx/xls/csv/tsv) of the shared PMC Open Access mirror.
+
+The mirror (/media/dan/24tb/corpora/pmc_oa, written by the image-analysis tool's `pmc-oa-mirror`, phase
+`sheets`) is read only. Its layout is PMC12/PMC1234/PMC12345678.1/<object names>; one work unit is one
+four-digit shard folder (PMC12/PMC1234), so resume, stats and hits are per shard as in the table screen.
+
+Matching is the table screen's pipeline (corpus/europepmc.py: GPU fingerprint lookup + fused correlation
+scan, CPU verification, then the matched seed's streams in full for the article's other columns); only the
+parse stage differs: each sheet goes through sources/tabular.extract (columns, and rows of wide sheets).
+
+Layout of one run:
+    <out>/run.json
+    <out>/sheets/<PMC12_PMC1234>.jsonl        hits (rngdetect Hit + pmcid/file/sheet/cells context)
+    <out>/sheets/<PMC12_PMC1234>.stats.json   articles, files, sequences, eligible, file errors, seconds
+    <out>/sheets/<PMC12_PMC1234>.done
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import time
+import traceback
+from pathlib import Path
+
+from .. import config
+from .europepmc import CORPUS_MARGIN, _W, max_excess_bits, run_units
+
+DEFAULT_MIRROR = Path("/media/dan/24tb/corpora/pmc_oa")
+SHEET_EXT = {".xlsx", ".xlsm", ".xls", ".csv", ".tsv"}
+MAX_BYTES = 50_000_000        # the mirror's own cap for the sheets phase
+MAX_ROWS = config.SHEET_MAX_ROWS   # rows read per sheet
+FILE_TIMEOUT = 120            # seconds per file before it is logged and skipped
+UNIT_ARTICLES = 4          # articles per screening unit (bounds the runner's memory)
+# A tall table gives one short "row" sequence per table row: a 100,000-row sheet produced 100k
+# sequences, which with their fingerprints, GPU queries and candidates grew one worker past 16 GB and
+# stalled the screen. A table generated row by row matches the stream from its first rows, so only
+# the first ROW_SEQS_PER_FILE row sequences of each file are kept; UNIT_SEQS_MAX bounds the unit.
+# What is skipped is counted in the unit's stats (rows_skipped, seqs_skipped_budget).
+ROW_SEQS_PER_FILE = config.ROW_SEQS_PER_FILE
+UNIT_SEQS_MAX = 40_000
+
+
+def extract_isolated(path: Path, max_rows: int, timeout: int, extract_fn=None):
+    """tabular.extract in a forked child: a parser segfault or hang costs this file, not the worker.
+    A workbook whose default reader crashes is retried once with calamine.
+    Returns (sequences, None) or ([], 'timeout' | 'crash: signal N' | 'ExcType: message').
+    `extract_fn(path, max_rows, engine)` replaces tabular.extract (corpus/fileset.py reads other file types)."""
+    seqs, err = _extract_child(path, max_rows, timeout, None, extract_fn)
+    if err is not None and err.startswith("crash") and Path(path).suffix.lower() in (".xlsx", ".xlsm", ".xls"):
+        seqs2, err2 = _extract_child(path, max_rows, timeout, "calamine", extract_fn)
+        if err2 is None:
+            return seqs2, None
+    return seqs, err
+
+
+def _extract_child(path: Path, max_rows: int, timeout: int, engine: str | None, extract_fn=None):
+    import pickle
+    import select
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:                                       # child
+        os.close(r)
+        try:
+            if extract_fn is not None:
+                payload = ("ok", extract_fn(path, max_rows, engine))
+            else:
+                from ..sources import tabular
+                payload = ("ok", tabular.extract(path, max_rows=max_rows, raise_errors=True, engine=engine))
+        except BaseException as e:  # noqa: BLE001
+            payload = ("err", f"{type(e).__name__}: {e}"[:300])
+        try:
+            data = pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL)
+            with os.fdopen(w, "wb") as f:
+                f.write(data)
+        finally:
+            os._exit(0)
+    os.close(w)
+    chunks, deadline, timed_out = [], time.time() + timeout, False
+    with os.fdopen(r, "rb", buffering=0) as f:
+        while True:
+            left = deadline - time.time()
+            if left <= 0:
+                timed_out = True
+                break
+            ready, _, _ = select.select([f], [], [], min(left, 5.0))
+            if not ready:
+                continue
+            b = f.read(1 << 20)
+            if not b:
+                break
+            chunks.append(b)
+    if timed_out:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        os.waitpid(pid, 0)
+        return [], "timeout"
+    _, status = os.waitpid(pid, 0)
+    if os.WIFSIGNALED(status):
+        return [], f"crash: signal {os.WTERMSIG(status)}"
+    try:
+        kind, val = pickle.loads(b"".join(chunks))
+    except Exception as e:  # noqa: BLE001
+        return [], f"crash: unreadable result ({type(e).__name__})"
+    return (val, None) if kind == "ok" else ([], val)
+
+
+def sheet_files(article_dir: Path, exts: set[str] | None = None) -> list[Path]:
+    """Spreadsheets of one mirrored article; in-progress `.part-*` downloads and metadata are skipped.
+    `exts` narrows the file types (e.g. {".xls"} to re-screen one format)."""
+    out = []
+    for f in sorted(article_dir.iterdir()):
+        if f.name.startswith(".") or ".part-" in f.name or not f.is_file():
+            continue
+        if f.suffix.lower() in (exts or SHEET_EXT):
+            out.append(f)
+    return out
+
+
+def unit_name(shard_dir: Path) -> str:
+    return f"{shard_dir.parent.name}_{shard_dir.name}"
+
+
+def list_units(mirror: Path, pmcids: set[str] | None = None) -> list[tuple[Path, list[Path]]]:
+    """(shard folder, article folders to screen) for every shard that holds at least one wanted article.
+    `pmcids` (with or without version) restricts the screen to a pilot or targeted list."""
+    if pmcids:                                  # look the listed articles up by path, no shard listing
+        shards: dict[Path, list[Path]] = {}
+        for p in sorted(set(pmcids)):
+            pid = p.split(".")[0]
+            num = pid[3:]
+            sd = mirror / f"PMC{num[:2]}" / f"PMC{num[:4]}"
+            if "." in p:
+                arts = [sd / p] if (sd / p).is_dir() else []
+            else:
+                arts = sorted(a for a in sd.glob(f"{pid}.*") if a.is_dir())[-1:]
+            if arts:
+                shards.setdefault(sd, []).extend(arts)
+        return [(sd, sorted(set(a))) for sd, a in sorted(shards.items())]
+    out = []
+    for top in sorted(mirror.glob("PMC[0-9]*")):
+        for sd in sorted(top.glob("PMC[0-9]*")):
+            arts = [a for a in sorted(sd.iterdir()) if a.is_dir() and a.name.startswith("PMC")]
+            if arts:
+                out.append((sd, arts))
+    return out
+
+
+def parse_sheet_shard(task: tuple) -> dict:
+    """Sequences of one mirror shard's spreadsheets worth matching, with their GPU query preparations."""
+    name, article_dirs, max_rows, timeout, *rest = task
+    exts = set(rest[0]) if rest and rest[0] else None
+    from ..index.gpu_lookup import prepare as fp_prepare
+    from ..index.lookup import StreamIndex
+    from ..match import evidence
+    from ..match.gpu_fused import FusedCorrelation
+    from ..match.ordered import COARSE_FRACTION, clip_mask
+    index = _W["index"]
+    t0 = time.time()
+    st = {"shard": name, "articles": 0, "with_sheets": 0, "files": 0, "bytes": 0, "sequences": 0,
+          "eligible": 0, "coarse": 0, "file_errors": 0, "file_timeouts": 0, "file_crashes": 0, "files_over_cap": 0,
+          "by_ext": {}, "len_hist": {}, "eligible_len_hist": {}, "errors": []}
+    seqs: list[tuple] = []
+    try:
+        for k, ad in enumerate(article_dirs):
+            ad = Path(ad)
+            st["articles"] += 1
+            files = sheet_files(ad, exts)
+            st["with_sheets"] += bool(files)
+            pmcid_ver = ad.name
+            for f in files:
+                size = f.stat().st_size
+                if size > MAX_BYTES:
+                    st["files_over_cap"] += 1
+                    continue
+                st["files"] += 1
+                st["bytes"] += size
+                ext = f.suffix.lower()
+                st["by_ext"][ext] = st["by_ext"].get(ext, 0) + 1
+                found, err = extract_isolated(f, max_rows, timeout)
+                if err is not None:
+                    key = "file_timeouts" if err == "timeout" else ("file_crashes" if err.startswith("crash") else "file_errors")
+                    st[key] = st.get(key, 0) + 1
+                    st["errors"].append(f"{pmcid_ver}/{f.name}: {err}"[:300])
+                    continue
+                n_rows = 0
+                for s in sorted(found, key=lambda q: q.provenance.axis == "row"):   # columns first
+                    st["sequences"] += 1
+                    if s.provenance.axis == "row":
+                        n_rows += 1
+                        if n_rows > ROW_SEQS_PER_FILE:
+                            st["rows_skipped"] = st.get("rows_skipped", 0) + 1
+                            continue
+                    if len(seqs) >= UNIT_SEQS_MAX:
+                        st["seqs_skipped_budget"] = st.get("seqs_skipped_budget", 0) + 1
+                        continue
+                    b = str(min(len(s) // 10 * 10, 100))
+                    st["len_hist"][b] = st["len_hist"].get(b, 0) + 1
+                    if max_excess_bits(s.values, s.precision, index.n_streams, index.raw_length) < evidence.MARGIN_BITS:
+                        continue
+                    st["eligible"] += 1
+                    st["eligible_len_hist"][b] = st["eligible_len_hist"].get(b, 0) + 1
+                    coarse = StreamIndex.usable_fraction(s.values, s.precision) < COARSE_FRACTION
+                    st["coarse"] += coarse
+                    prov = s.provenance.to_dict()
+                    ex = dict(prov.get("extra") or {})
+                    ex.update({"pmcid": pmcid_ver.split(".")[0], "pmcid_ver": pmcid_ver, "file": f.name,
+                               "sheet": (prov.get("locator") or "").removeprefix("sheet ") or None})
+                    prov["extra"] = ex
+                    seqs.append((k, s.values, s.precision, prov, fp_prepare(s.values, s.precision),
+                                 FusedCorrelation.prepare(s.values, s.precision, clip_mask) if coarse else None))
+    except Exception as e:  # noqa: BLE001
+        st["error"] = f"{type(e).__name__}: {e}"
+        st["traceback"] = traceback.format_exc()
+    st["errors"] = st["errors"][:50]
+    st["parse_seconds"] = round(time.time() - t0, 2)
+    return {"shard": name, "stats": st, "seqs": seqs}
+
+
+def run(out_dir: Path, mirror: Path = DEFAULT_MIRROR, pmcids: set[str] | None = None,
+        jobs: int | None = None, index_dir: Path | None = None, margin: float = CORPUS_MARGIN,
+        gpu: bool = True, nice: int = 10, max_rows: int = MAX_ROWS, timeout: int = FILE_TIMEOUT,
+        exts: set[str] | None = None, log=print) -> dict:
+    ext_list = sorted(exts) if exts else None
+    units = []
+    for sd, arts in list_units(Path(mirror), pmcids):
+        # A mirror shard can hold hundreds of wanted articles; the runner keeps several parsed units in
+        # memory at once, so big shards are split into chunks (names unchanged for small shards, so
+        # earlier runs still resume).
+        arts = [str(a) for a in arts]
+        chunks = [arts] if len(arts) <= UNIT_ARTICLES else \
+            [arts[i:i + UNIT_ARTICLES] for i in range(0, len(arts), UNIT_ARTICLES)]
+        for i, ch in enumerate(chunks):
+            name = unit_name(sd) if len(chunks) == 1 else f"{unit_name(sd)}_c{i:03d}"
+            units.append((name, (name, ch, max_rows, timeout, ext_list)))
+    units.sort(key=lambda u: -len(u[1][1]))          # most articles first: shorter tail
+    info = {"corpus": str(mirror), "source": "pmc_oa sheets", "n_pmcids": len(pmcids) if pmcids else None,
+            "max_rows": max_rows, "file_timeout": timeout, "exts": ext_list}
+    return run_units(Path(out_dir), units, parse_sheet_shard, "sheets", info, jobs=jobs, index_dir=index_dir,
+                     margin=margin, gpu=gpu, nice=nice, log=log)

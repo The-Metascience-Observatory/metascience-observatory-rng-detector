@@ -153,8 +153,9 @@ def test_metadata_from_xml_without_network(epmc):
     assert meta["journal"] == "Journal of Tests" and "Doe" in (meta["authors"] or "")
     meta2 = json.loads((epmc["project"] / "pmc2" / "metadata.json").read_text())
     assert meta2["doi"] is None and meta2["source"] == "xml"
-    # the XML keeps the dump's bytes; the metadata read from it is repaired
-    assert MOJIBAKE_TITLE.encode("utf-8") in (epmc["project"] / "pmc2" / "pmc2.xml").read_bytes()
+    # the reviewer reads the XML, so it is written repaired, and so is the metadata read from it
+    written = (epmc["project"] / "pmc2" / "pmc2.xml").read_bytes()
+    assert MOJIBAKE_TITLE.encode("utf-8") not in written and REPAIRED_TITLE.encode("utf-8") in written
     assert meta2["title"] == REPAIRED_TITLE
     doc = _doc(epmc["project"], DOI_SLUG)
     assert doc["paper_title"] == "A seeded article" and doc["paper_metadata"]["doi"]
@@ -273,3 +274,14 @@ def test_dry_run_writes_nothing(epmc, tmp_path):
                                         log=lambda *a: None)
     assert report["n_papers_exported"] == 2 and report["n_findings"] == 4 and report["dry_run"]
     assert not project.exists()
+
+
+def test_paper_folder_xml_is_written_repaired(tmp_path):
+    from test_europepmc import _article, _table
+    garbled = lambda s: s.encode("utf-8").decode("latin-1")
+    xml = _article("PMC9", _table(["id", f"TSS ({garbled('°')}Brix)"],
+                                  [[i, f"13.{i}{garbled('±')}0.12"] for i in range(10)]))
+    paper_dir, facts = workbench.write_paper_folder(tmp_path, "PMC9", xml.encode("utf-8"), shard="s")
+    text = facts["xml"].read_text(encoding="utf-8")
+    assert "TSS (°Brix)" in text and "13.1±0.12" in text and "Â" not in text
+    ET.fromstring(text.encode("utf-8"))

@@ -46,6 +46,8 @@ import tempfile
 from collections import defaultdict
 from pathlib import Path
 
+import numpy as np
+
 RUN_DIR_NAME = "forensic_review_rng"
 PRODUCER = "rng_track"
 CHANNEL = "rng_track"
@@ -75,6 +77,12 @@ _GEN_PHRASE = {
     "matlab": ("MATLAB", "rng({s})"),
     "stata_mt64": ("Stata", "set seed {s}"),
     "stata_kiss32": ("Stata (13 or earlier)", "set seed {s}"),
+    "vba_randomize": ("VBA (Excel macro)", "Rnd -1: Randomize {s}"),
+    "vba_randomize_fresh": ("VBA (Excel macro)", "Randomize {s} in a fresh session"),
+    "vba_rnd_neg": ("VBA (Excel macro)", "Rnd(-{s})"),
+    "vba_fresh": ("VBA (Excel macro)", "start-up with no Randomize"),
+    "atp_win": ("Excel for Windows (Analysis ToolPak)", "Random Number Generation with Random Seed {s}"),
+    "atp_mac": ("Excel for Mac (Analysis ToolPak)", "Random Number Generation with Random Seed {s}"),
 }
 
 
@@ -201,7 +209,193 @@ def _row(hits: list[dict], file: Path, version: str, code_sha: str) -> dict:
     """One finding from one group of hits, by source kind."""
     if hits[0].get("source_kind") == "jats_table":
         return _table_row(hits, file, version, code_sha)
+    if hits[0].get("source_kind") == "tabular":
+        return _sheet_row(hits, file, version, code_sha)
     return _figure_row(hits, file, version, code_sha)
+
+
+# ---------------------------------------------------------------------------- spreadsheet hits
+
+SUPPLEMENT_DIR = "supplementary"
+MAX_SHEET_ANCHORS = 40
+
+
+def _col_letters(c: int) -> str:
+    s = ""
+    c += 1
+    while c:
+        c, r = divmod(c - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+def _a1(row: int, col: int) -> str:
+    return f"{_col_letters(col)}{row + 1}"
+
+
+def _ranges(cells: list[tuple[int, int]]) -> list[str]:
+    """A1 strings for (row, col) cells, runs of adjacent cells in one column or row merged."""
+    def step(a, b):
+        if a[1] == b[1] and b[0] == a[0] + 1:
+            return "down"
+        if a[0] == b[0] and b[1] == a[1] + 1:
+            return "right"
+        return None
+
+    out, i = [], 0
+    while i < len(cells):
+        j = i
+        d = step(cells[i], cells[i + 1]) if i + 1 < len(cells) else None
+        while d and j + 1 < len(cells) and step(cells[j], cells[j + 1]) == d:
+            j += 1
+        a, b = _a1(*cells[i]), _a1(*cells[j])
+        out.append(a if i == j else f"{a}:{b}")
+        i = j + 1
+    return out
+
+
+def _sheet_cells_label(hit: dict) -> str | None:
+    """'col N' / 'row N' of the matched sequence (corpus hits keep it in context, file screens in extra)."""
+    for d in (hit.get("context") or {}, hit.get("extra") or {}):
+        c = d.get("cells")
+        if isinstance(c, str) and c.split()[:1] in (["col"], ["row"]):
+            return c
+    return None
+
+
+def _sheet_name(hit: dict) -> str | None:
+    """The worksheet name exactly as the workbook spells it (names can end in a space)."""
+    ctx = hit.get("context") or {}
+    if isinstance(ctx.get("sheet"), str) and ctx["sheet"]:
+        return ctx["sheet"]
+    s = (hit.get("locator") or "").removeprefix("sheet ")
+    return s if s.strip() else None
+
+
+_RAW_SHEETS: dict[tuple, dict] = {}
+
+
+def _raw_sheet(path: Path, sheet: str | None) -> dict | None:
+    """{(row, col): value} straight from the file, 0-based with A1 at (0, 0): the check that a
+    frame position really is the cell it names (pandas readers can drop leading empty rows)."""
+    key = (str(path), sheet)
+    if key in _RAW_SHEETS:
+        return _RAW_SHEETS[key]
+    from ..sources.tabular import _resolve, _sniff
+    out: dict | None = None
+    try:
+        path = _resolve(Path(path))
+        kind = _sniff(path)
+        if kind == "xlsx":
+            import openpyxl
+            wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+            ws = wb[sheet] if sheet in wb.sheetnames else (wb.worksheets[0] if len(wb.sheetnames) == 1 else None)
+            if ws is not None:
+                out = {}
+                for r, row in enumerate(ws.iter_rows(values_only=True)):
+                    for c, v in enumerate(row):
+                        if v is not None:
+                            out[(r, c)] = v
+            wb.close()
+        elif kind == "xls":
+            import xlrd
+            book = xlrd.open_workbook(str(path), on_demand=True)
+            names = book.sheet_names()
+            sh = book.sheet_by_name(sheet) if sheet in names else (book.sheet_by_index(0) if len(names) == 1 else None)
+            if sh is not None:
+                out = {(r, c): sh.cell_value(r, c) for r in range(sh.nrows) for c in range(sh.ncols)
+                       if sh.cell_value(r, c) != ""}
+        elif kind == "text":
+            from ..sources.tabular import _read_text
+            df = next(iter(_read_text(path, None).values()), None)       # its row i is line i + 1
+            if df is not None:
+                out = {(r, c): v for (r, c), v in np.ndenumerate(df.to_numpy(dtype=object)) if v is not None}
+    except Exception:  # noqa: BLE001
+        out = None
+    _RAW_SHEETS.clear()
+    _RAW_SHEETS[key] = out
+    return out
+
+
+def _sheet_block_cells(hit: dict, path: Path) -> tuple[list[tuple[int, int]], bool]:
+    """(cells of the matched values, exact). Exact when every cell, read straight from the file,
+    holds the value the detector matched; otherwise the cells are the frame positions only."""
+    from ..sources.tabular import sequence_cells
+    label = _sheet_cells_label(hit)
+    if not label:
+        return [], False
+    try:
+        cells = sequence_cells(path, _sheet_name(hit), label)
+    except Exception:  # noqa: BLE001
+        return [], False
+    obs = hit.get("observed") or []
+    s0, s1 = int(hit.get("obs_start") or 0), int(hit.get("obs_end") or len(obs))
+    picked = cells[s0:s1]
+    if not picked:
+        return [], False
+    exact = len(obs) == len(picked) and all(abs(v - o) <= 1e-9 * max(1.0, abs(o)) for (_, _, v), o in zip(picked, obs))
+    raw = _raw_sheet(path, _sheet_name(hit)) if exact else None
+    if raw is not None:
+        from ..sources.tabular import _cell_float
+        for r, c, v in picked:
+            got = _cell_float(raw.get((r, c)))
+            if not (np.isfinite(got) and abs(got - v) <= 1e-9 * max(1.0, abs(v))):
+                exact = False
+                break
+    else:
+        exact = False
+    return [(r, c) for r, c, _ in picked], exact
+
+
+def _sheet_row(hits: list[dict], file: Path, version: str, code_sha: str) -> dict:
+    """A spreadsheet finding: the figure-style row, plus the matched cells of every block as
+    `table_cell` anchors {file (paper-relative), sheet, cells, label, approximate}."""
+    row = _figure_row(hits, file, version, code_sha)
+    blocks = _blocks(hits)
+    sheet = _sheet_name(blocks[0])
+    labels = list(dict.fromkeys(str(b.get("family") or "column") for b in blocks))
+    if len(labels) > 1:                      # one seed across several columns: name them all
+        one = f"{blocks[0].get('axis')} '{labels[0]}'"
+        shown = ", ".join(f"'{l}'" for l in labels[:4]) + (f" and {len(labels) - 4} more" if len(labels) > 4 else "")
+        many = f"{blocks[0].get('axis')}s {shown}"
+        for k in ("title", "description", "location"):
+            row[k] = row[k].replace(one, many, 1)
+    try:
+        rel = file.relative_to(file.parent.parent).as_posix() if file.parent.name == SUPPLEMENT_DIR else file.name
+    except ValueError:
+        rel = file.name
+    anchors, all_exact, first_cells = [], True, None
+    for b in blocks[:MAX_SHEET_ANCHORS]:
+        cells, exact = _sheet_block_cells(b, file)
+        if not cells:
+            all_exact = False
+            continue
+        rng = _ranges(cells)
+        a = {"kind": "table_cell", "file": rel, "cells": rng, "label": str(b.get("family") or "column")[:120],
+             "approximate": not exact}
+        if sheet:
+            a["sheet"] = sheet
+        anchors.append(a)
+        all_exact &= exact
+        if first_cells is None:
+            first_cells = rng
+    if anchors:
+        row["anchors"] = anchors
+        row.pop("anchor_problem", None)
+        where = row["location"]
+        span = first_cells[0] if len(first_cells) == 1 else f"{first_cells[0]} … {first_cells[-1]}"
+        row["location"] = f"{where}, cells {span}" + ("" if all_exact else " (approximate)")
+        row["inputs"].update({"sheet": sheet, "column": blocks[0].get("family"), "cells": first_cells[:20],
+                              "cells_exact": all_exact})
+    else:
+        row["anchor_problem"] = "the matched cells could not be located in the file again"
+        row["inputs"].update({"sheet": sheet, "column": blocks[0].get("family")})
+    parts = ["rng_s", _slug_part(Path(file).stem)[:24]] + ([_slug_part(sheet)[:16]] if sheet else []) + \
+        [row["inputs"]["generator"].split(":")[0], str(row["inputs"]["seed"])]
+    row["slug"] = "_".join(parts)
+    row["notes"] += (f" Matched cells are listed per block in `anchors` (file {rel}"
+                     + (f", sheet '{sheet}'" if sheet else "") + ").")
+    return row
 
 
 def _figure_row(hits: list[dict], file: Path, version: str, code_sha: str) -> dict:
@@ -311,13 +505,20 @@ def _channel(results: list[dict], n_tier3: int, version: str) -> tuple[str, str]
             parts.append(f"{Path(r['file']).name}: {jt.get('tables', 0)} table(s) with cells, "
                          f"{jt.get('n_ge_8', 0)} numeric column(s)/row(s) of 8 or more values searched")
             continue
+        if set(st) == {"tabular"}:
+            parts.append(f"{Path(r['file']).name}: {st['tabular'].get('n_ge_8', 0)} numeric column(s)/row(s) searched")
+            continue
         vec = st.get("pdf_vector", {}).get("families", 0) + st.get("svg", {}).get("families", 0)
         img = st.get("pdf_image", {}).get("plausible_families", 0) + st.get("raster", {}).get("plausible_families", 0)
         tab = st.get("tabular", {}).get("n_ge_8", 0)
         parts.append(f"{Path(r['file']).name}: {vec} vector marker families, {img} plausible "
                      f"raster marker families, {tab} numeric columns")
-    unit = "article(s)" if any("jats_table" in (r.get("sequence_stats") or {}) for r in results) else "file(s)"
-    detail = f"rngdetect {version} screened {n_files} {unit}. " + "; ".join(parts)
+    n_xml = sum("jats_table" in (r.get("sequence_stats") or {}) for r in results if not r.get("error"))
+    if n_xml:
+        what = "the article XML" + (f" and {n_files - n_xml} supplementary spreadsheet(s)" if n_files > n_xml else "")
+    else:
+        what = f"{n_files} file(s)"
+    detail = f"rngdetect {version} screened {what}. " + "; ".join(parts)
     if errors:
         detail += f". {len(errors)} file(s) failed: " + "; ".join(
             f"{Path(r['file']).name}: {str(r['error'])[:120]}" for r in errors[:3])
@@ -447,7 +648,9 @@ def known_paper_dirs(corpus: str) -> set[str]:
 
 
 def export(run_dir: Path, project: Path, *, push: bool = False, dry_run: bool = False,
-           only_known_papers: bool = False, log=print) -> dict:
+           only_known_papers: bool = False, only_with_findings: bool = False, log=print) -> dict:
+    """`only_with_findings`: papers whose screen found nothing get no run folder and no database
+    row; they are only counted in the report."""
     _toolkit()
     from .summary import load_results
     results = load_results(run_dir)
@@ -465,7 +668,8 @@ def export(run_dir: Path, project: Path, *, push: bool = False, dry_run: bool = 
               "n_papers_exported": 0, "n_unmapped_files": len(unmapped), "unmapped_files": unmapped,
               "n_paper_dirs_not_screened": len(unscreened), "channel_states": {},
               "n_findings": 0, "papers_with_findings": [], "pushed": None, "dry_run": dry_run,
-              "only_known_papers": only_known_papers, "n_screened_papers_held_back": held_back}
+              "only_known_papers": only_known_papers, "n_screened_papers_held_back": held_back,
+              "only_with_findings": only_with_findings, "n_papers_without_findings_not_written": 0}
     docs = []
     for paper_dir, res in sorted(by_paper.items()):
         doc, meta = build_document(paper_dir, res)
@@ -475,6 +679,9 @@ def export(run_dir: Path, project: Path, *, push: bool = False, dry_run: bool = 
         report["n_findings"] += len(doc["findings"])
         if doc["findings"]:
             report["papers_with_findings"].append(paper_dir.name)
+        elif only_with_findings:
+            report["n_papers_without_findings_not_written"] += 1
+            continue
         if not dry_run:
             out = paper_dir / RUN_DIR_NAME
             out.mkdir(exist_ok=True)
@@ -761,7 +968,10 @@ def write_paper_folder(project: Path, pmcid: str, xml: bytes, *, shard: str) -> 
     paper_dir.mkdir(parents=True, exist_ok=True)
     xml_path = paper_dir / f"{slug}.xml"
     tmp = xml_path.with_suffix(".xml.tmp")
-    tmp.write_bytes(xml)
+    # The Europe PMC dump is double-encoded ("Â°" for "°"); the reviewer reads this file, so
+    # it is written repaired, the same way the detector repairs cell text (`fix_text`).
+    from ..sources.jats_tables import fix_text
+    tmp.write_bytes(fix_text(xml.decode("utf-8")).encode("utf-8"))
     tmp.replace(xml_path)
     found = find_xml(paper_dir)
     if found != xml_path:
@@ -772,9 +982,7 @@ def write_paper_folder(project: Path, pmcid: str, xml: bytes, *, shard: str) -> 
                  "pdf_href": pdf, "year": info.year})
     meta = paper_metadata.ensure_metadata(paper_dir, network=False)
     if not (paper_dir / "metadata.json").exists():
-        # The XML is written as the dump has it (double-encoded characters included); the
-        # metadata derived from it is ours to read correctly, so the title and names are
-        # repaired the way the detector repairs cell text (`jats_tables.fix_text`).
+        # Repaired again in case the metadata reader takes text from elsewhere in the record.
         paper_metadata._write(paper_dir, _repair_text(meta))
     return paper_dir, {"slug": slug, "xml": xml_path, "doi": doi, "pmcid_ver": info.pmcid_ver,
                        "year": info.year, "n_tables": info.n_tables, "n_sequences": len(info.sequences),
@@ -854,14 +1062,91 @@ def _shard_done_time(run_dir: Path, shard: str) -> str | None:
         return None
 
 
+def _load_sheet_hits(run_dirs: list[Path]) -> dict[str, list[dict]]:
+    """pmcid -> spreadsheet hits (each with its run dir), duplicates across runs dropped."""
+    out: dict[str, list[dict]] = defaultdict(list)
+    seen = set()
+    for rd in run_dirs:
+        for f in sorted((rd / "sheets").glob("*.jsonl")):
+            for line in f.open():
+                if not line.strip():
+                    continue
+                h = json.loads(line)
+                ctx = h.get("context") or {}
+                key = (h["file"], h.get("locator"), ctx.get("cells"), h["generator"], h["seed"], h["offset"],
+                       h.get("obs_start"), h.get("n"))
+                if key in seen:
+                    continue
+                seen.add(key)
+                h["_run_dir"] = str(rd)
+                out[ctx["pmcid"]].append(h)
+    return dict(out)
+
+
+def _sheet_results(paper_dir: Path, hits: list[dict]) -> list[dict]:
+    """One screening result per hit spreadsheet, the file copied into `<paper>/supplementary/`."""
+    import shutil
+    from ..corpus.pmc_sheets import MAX_ROWS, extract_isolated
+    by_file: dict[str, list[dict]] = defaultdict(list)
+    for h in hits:
+        by_file[h["file"]].append(h)
+    out = []
+    for src, hs in sorted(by_file.items()):
+        src_p = Path(src)
+        dst = paper_dir / SUPPLEMENT_DIR / src_p.name
+        dst.parent.mkdir(exist_ok=True)
+        if not dst.exists() or dst.stat().st_size != src_p.stat().st_size:
+            shutil.copy2(src_p, dst)
+        seqs, err = extract_isolated(dst, MAX_ROWS, 120)
+        rd = Path(hs[0]["_run_dir"])
+        run_info = json.loads((rd / "run.json").read_text())
+        done = None
+        try:
+            done = (rd / "sheets" / f"{hs[0]['context']['shard']}.done").read_text().strip() or None
+        except OSError:
+            pass
+        out.append({"file": str(dst),
+                    "hits": [{k: v for k, v in h.items() if k != "_run_dir"} | {"file": str(dst)} for h in hs],
+                    "analysed_at": done or run_info.get("started_at"),
+                    "sequence_stats": {"tabular": {"n_ge_8": len(seqs)}}, "n_sequences": len(seqs),
+                    "provenance": run_info.get("provenance") or {},
+                    "options": {k: run_info.get(k) for k in ("margin_bits", "gpu", "index", "n_streams", "max_rows")},
+                    "error": err, "source": {"mirror_file": src}})
+    return out
+
+
+def _read_triage(path: Path) -> dict[str, dict]:
+    with open(path, newline="") as f:
+        return {r["pmcid"]: r for r in csv.DictReader(f) if r.get("pmcid")}
+
+
+def _add_triage_note(doc: dict, rec: dict) -> None:
+    cat = (rec.get("category") or "").strip()
+    note = (rec.get("note") or "").strip()
+    text = (f"Preliminary triage by Claude from the XML-table screen, not a review decision: {cat}"
+            + (f" ({note})" if note else "") + ".")
+    for row in doc["findings"]:
+        if "table_grid" in row.get("computed", {}):
+            row["notes"] = text + " " + row["notes"]
+
+
 def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None,
                      verdicts: Path | None = None, corpus: Path | None = None, jobs: int = 8,
-                     push: bool = False, dry_run: bool = False, log=print) -> dict:
+                     push: bool = False, dry_run: bool = False, sheet_runs: list[Path] | None = None,
+                     triage: Path | None = None, report_path: Path | None = None, log=print) -> dict:
     """Paper folders and `forensic_review_rng/` runs for a `rngdetect europepmc` table run.
 
     Default: every article with a hit. `pmcids` restricts to (or, for articles without hits,
     adds) the listed PMCIDs; an article without hits gets a run whose channel says what was
-    searched. `dry_run` builds everything in a scratch folder and writes nothing to `project`."""
+    searched. `dry_run` builds everything in a scratch folder and writes nothing to `project`.
+
+    `sheet_runs`: `rngdetect pmc-sheets` runs whose hits join the same papers. Each hit spreadsheet
+    is copied (read only from the mirror) to `<paper>/supplementary/` and becomes one more input
+    of the paper's single rng run, its rows anchored by the matched cells. Articles with sheet hits
+    and no table hit are found through `run_dir`'s manifests and created the same way.
+    `triage`: the table review CSV (category, pmcid, note); each paper's category is added to its
+    rows' notes as a preliminary triage, never as a review decision.
+    `report_path`: where the export report goes (default `<run_dir>.workbench_export.json`)."""
     _toolkit()
     from .table_review import load_hits
     run_dir, project = Path(run_dir), Path(project)
@@ -872,7 +1157,9 @@ def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None
     for h in hits:
         by_art[h["context"]["pmcid"]].append(h)
     shard_of = {p: hs[0]["context"]["shard"] for p, hs in by_art.items()}
-    requested = _read_pmcids(pmcids) if pmcids else sorted(by_art)
+    sheet_hits = _load_sheet_hits([Path(r) for r in sheet_runs or []])
+    triage_of = _read_triage(Path(triage)) if triage else {}
+    requested = _read_pmcids(pmcids) if pmcids else sorted(set(by_art) | set(sheet_hits))
     want = [p for p in requested]
     missing_shard = [p for p in want if p not in shard_of]
     if missing_shard:
@@ -892,7 +1179,10 @@ def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None
               "n_papers_exported": 0, "channel_states": {}, "n_findings": 0,
               "n_cells_placed": 0, "n_cells_unplaced": 0, "n_rows_table_only": 0,
               "n_rows_no_toolkit_table": 0, "papers": [], "verdicts": None, "pushed": None,
-              "dry_run": dry_run}
+              "dry_run": dry_run, "sheet_runs": [str(r) for r in sheet_runs or []],
+              "n_sheet_articles": len(sheet_hits), "n_sheet_hits": sum(len(v) for v in sheet_hits.values()),
+              "n_sheet_files": 0, "n_sheet_findings": 0, "n_sheet_findings_cells_exact": 0,
+              "n_triage_notes": 0}
     started = run_info.get("started_at")
     options = {k: run_info.get(k) for k in ("margin_bits", "gpu", "jobs", "index", "n_streams", "corpus")}
     docs: list[tuple[Path, dict, dict]] = []
@@ -913,7 +1203,12 @@ def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None
                       "inventory": {"tables": facts["n_tables"]}, "n_sequences": facts["n_sequences"],
                       "provenance": run_info.get("provenance") or {}, "options": options,
                       "error": facts["extract_error"]}
-            doc, meta = build_document(paper_dir, [result])
+            results = [result] + _sheet_results(paper_dir, sheet_hits.get(pmcid, []))
+            report["n_sheet_files"] += len(results) - 1
+            doc, meta = build_document(paper_dir, results)
+            if pmcid in triage_of:
+                _add_triage_note(doc, triage_of[pmcid])
+                report["n_triage_notes"] += 1
             validate_document(doc)
             meta["source"] = {"kind": EPMC_SOURCE, "shard": shard, "pmcid": pmcid,
                               "pmcid_ver": facts["pmcid_ver"], "doi": facts["doi"]}
@@ -921,6 +1216,10 @@ def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None
             report["channel_states"][state] = report["channel_states"].get(state, 0) + 1
             placed = unplaced = table_only = no_table = 0
             for row in doc["findings"]:
+                if "table_grid" not in row["computed"]:
+                    report["n_sheet_findings"] += 1
+                    report["n_sheet_findings_cells_exact"] += bool(row["inputs"].get("cells_exact"))
+                    continue
                 g = row["computed"]["table_grid"]
                 placed += g.get("placed", 0)
                 unplaced += g.get("unplaced", 0)
@@ -935,6 +1234,7 @@ def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None
             report["n_rows_no_toolkit_table"] += no_table
             report["papers"].append({"pmcid": pmcid, "slug": facts["slug"], "doi": facts["doi"],
                                      "n_findings": len(doc["findings"]), "n_hits": len(by_art.get(pmcid, [])),
+                                     "n_sheet_hits": len(sheet_hits.get(pmcid, [])),
                                      "cells_placed": placed, "cells_unplaced": unplaced,
                                      "rows_table_only": table_only, "channel": state})
             out = paper_dir / RUN_DIR_NAME
@@ -954,7 +1254,7 @@ def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None
     finally:
         if scratch:
             scratch.cleanup()
-    _write_json(run_dir.parent / f"{run_dir.name}.workbench_export.json", report)
+    _write_json(Path(report_path) if report_path else run_dir.parent / f"{run_dir.name}.workbench_export.json", report)
     return report
 
 

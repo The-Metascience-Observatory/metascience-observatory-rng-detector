@@ -15,6 +15,12 @@ _PRELUDE = {
     "matlab": "rng({seed});  % MATLAB",
     "stata_mt64": "set seed {seed}  // Stata 14+ (mt64)",
     "stata_kiss32": "version 13\nset seed {seed}  // Stata 13 or earlier (kiss32)",
+    "vba_randomize": "Rnd -1: Randomize {seed}   ' VBA",
+    "vba_randomize_fresh": "Randomize {seed}   ' VBA, first seeding after Excel starts",
+    "vba_rnd_neg": "x = Rnd(-{seed})   ' VBA: this is already the first draw",
+    "vba_fresh": "' VBA: no Randomize, a freshly started Excel session",
+    "atp_win": "' Excel for Windows: Data > Data Analysis > Random Number Generation, Random Seed {seed}",
+    "atp_mac": "' Excel for Mac: Data > Data Analysis > Random Number Generation, Random Seed {seed}",
 }
 
 _CALL = {
@@ -34,7 +40,22 @@ _CALL = {
     ("stata_mt64", "uniform"): "generate x = runiform({lo}, {hi})  // {n} obs",
     ("stata_kiss32", "normal"): "generate x = rnormal({loc}, {scale})  // {n} obs",
     ("stata_kiss32", "invnormal"): "generate x = {loc} + {scale}*invnorm(uniform())  // {n} obs",
-    ("stata_kiss32", "uniform"): "generate x = {lo} + ({hi}-{lo})*uniform()  // {n} obs",
+    ("stata_kiss32", "uniform"): "generate x = {lo} + ({hi}-{lo})*uniform()  // {n} obs",    ("vba_randomize", "uniform"): "For i = 1 To {n}: x = {lo} + ({hi} - {lo}) * Rnd: Next",
+    ("vba_randomize", "invnormal"): "For i = 1 To {n}: x = {loc} + {scale} * WorksheetFunction.Norm_S_Inv(Rnd): Next",
+    ("vba_randomize", "normal"): "For i = 1 To {n}: x = {loc} + {scale} * WorksheetFunction.Norm_S_Inv(Rnd): Next",
+    ("vba_randomize_fresh", "uniform"): "For i = 1 To {n}: x = {lo} + ({hi} - {lo}) * Rnd: Next",
+    ("vba_randomize_fresh", "invnormal"): "For i = 1 To {n}: x = {loc} + {scale} * WorksheetFunction.Norm_S_Inv(Rnd): Next",
+    ("vba_randomize_fresh", "normal"): "For i = 1 To {n}: x = {loc} + {scale} * WorksheetFunction.Norm_S_Inv(Rnd): Next",
+    ("vba_rnd_neg", "uniform"): "For i = 1 To {n}: x = {lo} + ({hi} - {lo}) * Rnd: Next",
+    ("vba_rnd_neg", "invnormal"): "For i = 1 To {n}: x = {loc} + {scale} * WorksheetFunction.Norm_S_Inv(Rnd): Next",
+    ("vba_rnd_neg", "normal"): "For i = 1 To {n}: x = {loc} + {scale} * WorksheetFunction.Norm_S_Inv(Rnd): Next",
+    ("vba_fresh", "uniform"): "For i = 1 To {n}: x = {lo} + ({hi} - {lo}) * Rnd: Next",
+    ("vba_fresh", "invnormal"): "For i = 1 To {n}: x = {loc} + {scale} * WorksheetFunction.Norm_S_Inv(Rnd): Next",
+    ("vba_fresh", "normal"): "For i = 1 To {n}: x = {loc} + {scale} * WorksheetFunction.Norm_S_Inv(Rnd): Next",
+    **{(g, f): c for g in ("atp_win", "atp_mac") for f, c in (
+        ("uniform", "' Distribution: Uniform, Between {lo} and {hi}, Number of Random Numbers {n}"),
+        ("bisect", "' Distribution: Normal, Mean {loc}, Standard deviation {scale}, Number of Random Numbers {n}"),
+        ("normal", "' Distribution: Normal, Mean {loc}, Standard deviation {scale}, Number of Random Numbers {n}"))},
 }
 
 

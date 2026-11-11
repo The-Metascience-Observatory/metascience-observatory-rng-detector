@@ -113,3 +113,19 @@ def test_files_outside_paper_folders_are_reported(project, tmp_path):
     shutil.copy(root / "10.1234--blank" / "10.1234--blank.pdf", stray)
     by_paper, unmapped, unscreened = workbench.map_results([{"file": str(stray)}], root)
     assert unmapped == [str(stray)] and not by_paper and len(unscreened) == 2
+
+
+def test_only_with_findings_skips_clean_papers(project, tmp_path, small_index_dir):
+    """--only-with-findings: the clean paper gets no run folder and is only counted."""
+    root, _ = project
+    copy = tmp_path / "demo_project"
+    shutil.copytree(root, copy, ignore=shutil.ignore_patterns(workbench.RUN_DIR_NAME))
+    run = tmp_path / "run"
+    run.mkdir()
+    screen._INDEX = None
+    for pdf in sorted(copy.glob("*/*.pdf")):
+        (run / (pdf.name + ".json")).write_text(json.dumps(screen.screen_file(pdf, small_index_dir)))
+    report = workbench.export(run, copy, only_with_findings=True)
+    assert report["n_papers_exported"] == 1 and report["n_papers_without_findings_not_written"] == 1
+    assert (copy / "10.1234--seeded" / workbench.RUN_DIR_NAME / "findings.v2.json").exists()
+    assert not (copy / "10.1234--blank" / workbench.RUN_DIR_NAME).exists()

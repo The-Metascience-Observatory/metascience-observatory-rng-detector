@@ -57,19 +57,115 @@ OCR_GATE_POINTS = 20
 OCR_MIN_CONF = 60
 OCR_MAX_TEXT_FRACTION = 0.3
 MARKER_LIKE_CHARS = set("oO0QDCceaunvVxXsSzZ")
+# Plot-canvas gates. The marker tests above only ask whether blobs look like markers; nothing
+# asked whether the image is a plot at all, and on a CT, MRI or fluorescence image the modal
+# colour is black, so bright specks of anatomy or noise became "markers" and could pass.
+#  - image level: plots in papers are drawn on a light canvas; an image whose background
+#    (modal colour) is darker than DARK_BG_MAX_LUMA is not screened at all;
+#  - family level, for composite figures (a scan panel beside a plot on a white page): the
+#    padded bounding box of a plot's markers is mostly background, while a scan, micrograph,
+#    photo or map is mostly ink. A family is rejected when the background fraction of its box is
+#    below TONE_MIN_BG_FRACTION. The grey-level entropy of the ink is recorded but not used:
+#    calibrated on 327 images from a 345-paper corpus (2026-11-08), coloured anti-aliased
+#    scatterplots measure 4.0-4.8 bits, the same as photos, so it does not separate them
+#    (the Yuan 2025 Fig. 2 JPEG positive measures 4.08). Background fraction does: photos, maps
+#    and renderings fell below 0.5, real plot panels above 0.6 (the Yuan figure: 0.96).
+DARK_BG_MAX_LUMA = 180
+TONE_PAD_FRACTION = 0.1
+TONE_MIN_BG_FRACTION = 0.5
+TONE_MAX_ENTROPY: float | None = None      # measured only; see above
+#  - marker level (measured, not gated): the median background fraction of a thin ring around
+#    each marker. Specks in a CT/PET panel sit on tissue (ring ~0), but so do markers in dense
+#    real scatterplots, whose neighbours are other markers (measured 0.10-0.35 on real dense
+#    scatters in the same calibration set), so a threshold would discard genuine data. Recorded
+#    as `ring_bg` for audit; RING_MIN_BG stays None.
+RING_MIN_BG: float | None = None
+#: (locator, reason) of images skipped by the canvas gate since the last reset; screen_file
+#: resets it per file and records it, so coverage can say how many were skipped and why.
+SKIPPED: list[tuple[str, str]] = []
 
 
 def _is_text_word(t: str) -> bool:
     return any(ch.isalnum() and ch not in MARKER_LIKE_CHARS for ch in t)
 
 
-def _background_mask(img: np.ndarray) -> np.ndarray:
+def _background_colour(img: np.ndarray) -> np.ndarray:
+    """The modal colour (quantised to 16 levels per channel), as RGB."""
     q = (img // 16).reshape(-1, 3)
-    keys = q[:, 0] * 256 + q[:, 1] * 16 + q[:, 2]
-    bg_key = np.bincount(keys).argmax()
-    bg = np.array([bg_key // 256, (bg_key // 16) % 16, bg_key % 16]) * 16 + 8
+    keys = q[:, 0].astype(np.int64) * 256 + q[:, 1] * 16 + q[:, 2]
+    bg_key = int(np.bincount(keys).argmax())
+    return np.array([bg_key // 256, (bg_key // 16) % 16, bg_key % 16]) * 16 + 8
+
+
+def _background_mask(img: np.ndarray, bg: np.ndarray | None = None) -> np.ndarray:
+    if bg is None:
+        bg = _background_colour(img)
     diff = np.abs(img.astype(np.int16) - bg[None, None, :]).sum(axis=2)
     return (diff > 60).astype(np.uint8)
+
+
+def luminance(rgb) -> float:
+    r, g, b = (float(v) for v in rgb[:3])
+    return 0.299 * r + 0.587 * g + 0.114 * b
+
+
+def region_tone(img: np.ndarray, bg: np.ndarray, bbox: tuple[float, float, float, float]) -> tuple[float, float]:
+    """(background fraction, grey-level entropy in bits of the non-background pixels) inside a
+    padded bounding box. Plots: mostly background, few flat inks. Scans/photos: continuous tone."""
+    h, w = img.shape[:2]
+    x0, y0, x1, y1 = bbox
+    pad = TONE_PAD_FRACTION * max(x1 - x0, y1 - y0, 20)
+    xa, xb = int(max(0, x0 - pad)), int(min(w, x1 + pad + 1))
+    ya, yb = int(max(0, y0 - pad)), int(min(h, y1 + pad + 1))
+    reg = img[ya:yb, xa:xb]
+    if reg.size == 0:
+        return 1.0, 0.0
+    ink = _background_mask(reg, bg).astype(bool)
+    bg_frac = 1.0 - float(ink.mean())
+    if not ink.any():
+        return bg_frac, 0.0
+    grey = (reg[ink].astype(np.float32) @ np.array([0.299, 0.587, 0.114], dtype=np.float32))
+    hist = np.bincount(np.clip(grey // 8, 0, 31).astype(int), minlength=32).astype(float)
+    p = hist[hist > 0] / hist.sum()
+    return bg_frac, float(-(p * np.log2(p)).sum())
+
+
+def _tone_gate(fam, img: np.ndarray, bg: np.ndarray) -> None:
+    """Reject a still-plausible family whose surroundings are continuous tone."""
+    if not fam.extra.get("plausible") or not len(fam.markers):
+        return
+    bg_frac, ent = region_tone(img, bg, (float(fam.xs.min()), float(fam.ys.min()),
+                                         float(fam.xs.max()), float(fam.ys.max())))
+    ring = ring_background(img, bg, fam.xs, fam.ys, float(fam.extra.get("area") or fam.extra.get("marker_px", 3) ** 2))
+    fam.extra["bg_fraction"] = round(bg_frac, 3)
+    fam.extra["tone_entropy"] = round(ent, 2)
+    fam.extra["ring_bg"] = round(ring, 3)
+    if bg_frac < TONE_MIN_BG_FRACTION or (TONE_MAX_ENTROPY is not None and ent > TONE_MAX_ENTROPY):
+        fam.extra["plausible"] = False
+        fam.extra["reason"] = "continuous-tone region (scan, micrograph or photo)"
+    elif RING_MIN_BG is not None and ring < RING_MIN_BG:
+        fam.extra["plausible"] = False
+        fam.extra["reason"] = "markers sit on image content, not on the plot canvas (scan or photo)"
+
+
+def ring_background(img: np.ndarray, bg: np.ndarray, xs: np.ndarray, ys: np.ndarray, area: float) -> float:
+    """Median over markers of the background fraction in a 3-px ring just outside each marker."""
+    h, w = img.shape[:2]
+    r_in = max(2.0, 0.75 * np.sqrt(max(area, 4.0))) + 1.0
+    r_out = r_in + 3.0
+    k = int(np.ceil(r_out))
+    dy, dx = np.mgrid[-k:k + 1, -k:k + 1]
+    d = np.hypot(dx, dy)
+    sel = (d >= r_in) & (d <= r_out)
+    oy, ox = dy[sel], dx[sel]
+    fr = []
+    step = max(1, len(xs) // 400)                      # at most ~400 markers sampled
+    for x, y in zip(xs[::step], ys[::step]):
+        px = np.clip(np.round(x).astype(int) + ox, 0, w - 1)
+        py = np.clip(np.round(y).astype(int) + oy, 0, h - 1)
+        diff = np.abs(img[py, px].astype(np.int16) - bg[None, :]).sum(axis=1)
+        fr.append(float((diff <= 60).mean()))
+    return float(np.median(fr)) if fr else 1.0
 
 
 def _unit_area(stats: np.ndarray) -> float | None:
@@ -296,7 +392,11 @@ def extract_array(img: np.ndarray, kind: str, file: str, locator: str, ocr: bool
     h, w = img.shape[:2]
     if h < 50 or w < 50:
         return []
-    mask = _background_mask(img)
+    bg = _background_colour(img)
+    if luminance(bg) < DARK_BG_MAX_LUMA:
+        SKIPPED.append((locator, "dark_background"))
+        return []
+    mask = _background_mask(img, bg)
     n, labels, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
     unit_area = _unit_area(stats)
 
@@ -367,6 +467,11 @@ def extract_array(img: np.ndarray, kind: str, file: str, locator: str, ocr: bool
             if fam.extra.get("plausible") and np.mean(d <= reach) >= 0.8:
                 fam.extra["plausible"] = False
                 fam.extra["reason"] = "fragments of stroke markers ('x'/'+'), extracted separately"
+    # plot-canvas gate: the markers must sit on flat background, not in a scan or photo
+    for _, fam in kept:
+        _tone_gate(fam, img, bg)
+    for fam in stroke_fams:
+        _tone_gate(fam, img, bg)
     # character recognition, only where a sizeable family survived the shape rules
     if ocr and any(fam.extra.get("plausible") and len(fam.markers) >= OCR_GATE_POINTS for _, fam in kept):
         if ocr_available():

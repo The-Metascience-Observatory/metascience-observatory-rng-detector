@@ -20,7 +20,19 @@ def cmd_build_index(a):
     from .index.build import build_index
     from .generators.seeds import default_seeds
     seeds = default_seeds(a.max_seed)
-    build_index(a.out, seeds=seeds, raw_length=a.length, fp_length=a.length, jobs=a.jobs)
+    if a.decoy:
+        from .generators.seeds import decoy_seeds
+        seeds = decoy_seeds(len(seeds))
+        if a.out is None:
+            a.out = config.index_dir().parent / "index_decoy"
+    specs = None
+    if a.generators:
+        from .generators import STREAM_SPECS
+        want = [g.strip() for g in a.generators.split(",") if g.strip()]
+        specs = [sp for sp in STREAM_SPECS if any(sp.generator.startswith(g) for g in want)]
+        if not specs:
+            raise SystemExit(f"no stream types match --generators {a.generators}")
+    build_index(a.out, seeds=seeds, raw_length=a.length, fp_length=a.length, jobs=a.jobs, specs=specs)
 
 
 def cmd_matlab_seeds(a):
@@ -56,12 +68,15 @@ def cmd_screen(a):
             print("note: paired (x, y) matching for raster scatters runs with --gpu "
                   "(or add it on the CPU with --matchers ordered,sorted,trend,paired)", file=sys.stderr)
     if a.out is None:
+        if a.margin_bits is not None:
+            from .match import evidence
+            evidence.set_margin(a.margin_bits)
         for p in a.inputs:
             res = screen_file(p, a.index, a.deep, a.gpu, tuple(a.matchers.split(",")))
             print(json.dumps(res, indent=1 if a.verbose else None)[:20000] if a.verbose else _brief(res))
     else:
         screen_paths(a.inputs, a.out, jobs=a.jobs, index_dir=a.index, deep=a.deep, nice=a.nice, gpu=a.gpu,
-                     matchers=tuple(a.matchers.split(",")))
+                     matchers=tuple(a.matchers.split(",")), margin=a.margin_bits)
 
 
 def _brief(res) -> str:
@@ -102,17 +117,87 @@ def cmd_export_workbench(a):
                                pmcids=Path(a.pmcids) if a.pmcids else None,
                                verdicts=Path(a.verdicts) if a.verdicts else None,
                                corpus=Path(a.corpus) if a.corpus else None, jobs=a.jobs,
-                               push=a.push, dry_run=a.dry_run)
+                               push=a.push, dry_run=a.dry_run,
+                               sheet_runs=[Path(r) for r in a.pmc_sheets or []],
+                               triage=Path(a.triage) if a.triage else None)
         short = {k: v for k, v in rep.items() if k != "papers"}
         short["papers"] = rep["papers"][:20]
         print(json.dumps(short, indent=1))
         return
     from .report.workbench import export
     rep = export(Path(a.run_dir), Path(a.project), push=a.push, dry_run=a.dry_run,
-                 only_known_papers=a.only_known_papers)
+                 only_known_papers=a.only_known_papers, only_with_findings=a.only_with_findings)
     short = {k: v for k, v in rep.items() if k not in ("unmapped_files", "papers_with_findings")}
     short["papers_with_findings"] = rep["papers_with_findings"][:20]
     print(json.dumps(short, indent=1))
+
+
+def cmd_europepmc(a):
+    from .corpus.europepmc import CORPUS_MARGIN, DEFAULT_CORPUS, run
+    if not a.cpu:
+        from .match.gpu import available
+        if not available():
+            sys.exit("the corpus run needs PyTorch with CUDA (or pass --cpu for fingerprint matching only)")
+    shards = a.shards.split(",") if a.shards else None
+    if a.shard_list:
+        shards = [l.strip() for l in Path(a.shard_list).read_text().split() if l.strip()]
+    tot = run(Path(a.out), Path(a.corpus or DEFAULT_CORPUS), shards, jobs=a.jobs, index_dir=a.index,
+              margin=a.margin_bits if a.margin_bits is not None else CORPUS_MARGIN, gpu=not a.cpu,
+              nice=a.nice, max_articles=a.max_articles)
+    print(json.dumps(tot))
+
+
+def cmd_pmc_sheets(a):
+    from .corpus.europepmc import CORPUS_MARGIN
+    from .corpus.pmc_sheets import DEFAULT_MIRROR, FILE_TIMEOUT, MAX_ROWS, run
+    if not a.cpu:
+        from .match.gpu import available
+        if not available():
+            sys.exit("the corpus run needs PyTorch with CUDA (or pass --cpu for fingerprint matching only)")
+    pmcids = None
+    if a.pmcids:
+        pmcids = {l.strip().split()[0] for l in Path(a.pmcids).read_text().splitlines() if l.strip()}
+    from .corpus.europepmc import GPU_FAULT_EXIT, GpuFault
+    try:
+        tot = run(Path(a.out), Path(a.mirror or DEFAULT_MIRROR), pmcids, jobs=a.jobs, index_dir=a.index,
+                  margin=a.margin_bits if a.margin_bits is not None else CORPUS_MARGIN, gpu=not a.cpu,
+                  nice=a.nice, max_rows=a.max_rows or MAX_ROWS, timeout=a.file_timeout or FILE_TIMEOUT,
+                  exts={e if e.startswith(".") else "." + e for e in a.ext.lower().split(",")} if a.ext else None)
+    except GpuFault as e:
+        print(f"GPU fault: {e}", flush=True)
+        sys.exit(GPU_FAULT_EXIT)
+    print(json.dumps(tot))
+
+
+def cmd_fileset(a):
+    from .corpus.europepmc import GPU_FAULT_EXIT, GpuFault
+    from .corpus.fileset import SET_MARGIN, run
+    from .corpus.pmc_sheets import FILE_TIMEOUT
+    if not a.cpu:
+        from .match.gpu import available
+        if not available():
+            sys.exit("the corpus run needs PyTorch with CUDA (or pass --cpu for fingerprint matching only)")
+    try:
+        tot = run(Path(a.out), [Path(r) for r in a.roots], jobs=a.jobs, index_dir=a.index,
+                  margin=a.margin_bits if a.margin_bits is not None else SET_MARGIN, gpu=not a.cpu,
+                  nice=a.nice, timeout=a.file_timeout or FILE_TIMEOUT,
+                  exts={e if e.startswith(".") else "." + e for e in a.ext.lower().split(",")} if a.ext else None)
+    except GpuFault as e:
+        print(f"GPU fault: {e}", flush=True)
+        sys.exit(GPU_FAULT_EXIT)
+    print(json.dumps(tot))
+
+
+def cmd_review_tables(a):
+    from .corpus.europepmc import DEFAULT_CORPUS
+    from .report.table_review import build, write_html
+    run = Path(a.run)
+    triage = Path(a.triage) if a.triage else None
+    context = Path(a.context) if a.context else run / "review_context.json"
+    data = build(run, triage, context, Path(a.corpus or DEFAULT_CORPUS), jobs=a.jobs)
+    out = Path(a.out or str(run).rstrip("/") + "_reviewer.html")
+    write_html(data, out)
+    print(json.dumps({k: data[k] for k in ("n_articles", "n_hits", "cells_total", "cells_placed")}), "->", out)
 
 
 def cmd_verify(a):
@@ -136,6 +221,11 @@ def main(argv=None):
     b.add_argument("--max-seed", type=int, default=1023, help="index every seed 0..N plus the special seeds")
     b.add_argument("--length", type=int, default=config.RAW_LENGTH)
     b.add_argument("--jobs", type=int, default=8)
+    b.add_argument("--decoy", action="store_true",
+                   help="index the same stream types for random seeds nobody types (default out: index_decoy); "
+                        "screening against it measures the chance-hit rate")
+    b.add_argument("--generators", default=None,
+                   help="only these generators, comma-separated name prefixes (e.g. vba_ or stata_,r_mt)")
     b.set_defaults(fn=cmd_build_index)
 
     ms = sub.add_parser("matlab-seeds", help="print the seed list for scripts/matlab_export_randn.m")
@@ -164,6 +254,8 @@ def main(argv=None):
                    help="comma-separated passes to run: ordered, sorted, trend (trend plus noise), "
                         "paired (x, y scatter points without drawing order, e.g. raster images). "
                         "auto (default): all four with --gpu, the first three without")
+    s.add_argument("--margin-bits", type=float, default=None,
+                   help="evidence margin (default 10, per sequence); for a set of N sequences use 10 + log2(N)")
     s.add_argument("-v", "--verbose", action="store_true")
     s.set_defaults(fn=cmd_screen)
 
@@ -187,6 +279,8 @@ def main(argv=None):
     x.add_argument("--dry-run", action="store_true", help="build and validate, write nothing")
     x.add_argument("--only-known-papers", action="store_true",
                    help="export only papers the findings database already holds for this project")
+    x.add_argument("--only-with-findings", action="store_true",
+                   help="write and push a run only for papers that have a finding (coverage stays in the report)")
     x.add_argument("--europepmc", action="store_true",
                    help="RUN_DIR is a `rngdetect europepmc` table run: create each article's paper folder "
                         "(XML, metadata.json, provenance) from the corpus shards and write its rng run")
@@ -195,8 +289,63 @@ def main(argv=None):
     x.add_argument("--verdicts", default=None, help="(--europepmc) verdict CSV exported by the HTML table "
                    "reviewer; written as run-scoped reviews (review.json)")
     x.add_argument("--corpus", default=None, help="(--europepmc) shard folder (default: the run's corpus)")
+    x.add_argument("--pmc-sheets", nargs="+", default=None, metavar="SHEETS_RUN",
+                   help="(--europepmc) `rngdetect pmc-sheets` run dir(s): their spreadsheet hits join the same "
+                        "papers (file copied to <paper>/supplementary/, rows anchored by cell)")
+    x.add_argument("--triage", default=None, help="(--europepmc) table review CSV (category, pmcid, note): "
+                   "each paper's category is added to its table rows' notes, never as a review decision")
     x.add_argument("--jobs", type=int, default=8, help="(--europepmc) shard readers")
     x.set_defaults(fn=cmd_export_workbench)
+
+    ep = sub.add_parser("europepmc", help="screen the tables of a local Europe PMC JATS dump (GPU)")
+    ep.add_argument("--out", required=True)
+    ep.add_argument("--corpus", default=None, help="folder of *.xml.gz shards (default: the 2026-07-25 dump)")
+    ep.add_argument("--shards", default=None, help="comma-separated shard names (default: all)")
+    ep.add_argument("--shard-list", default=None, help="file with one shard name per line")
+    ep.add_argument("--jobs", type=int, default=None, help="CPU workers (default: half the CPUs minus 2)")
+    ep.add_argument("--nice", type=int, default=10)
+    ep.add_argument("--index", type=Path, default=None, help="stream index (e.g. a decoy index)")
+    ep.add_argument("--margin-bits", type=float, default=None,
+                    help="evidence margin beyond the search size (default 36: corpus-wide chance hits < ~1/1000)")
+    ep.add_argument("--max-articles", type=int, default=0, help="per shard, for quick tests (0 = all)")
+    ep.add_argument("--cpu", action="store_true", help="no GPU: fingerprint matching only (no coarse/trend scan)")
+    ep.set_defaults(fn=cmd_europepmc)
+
+    ps = sub.add_parser("pmc-sheets", help="screen supplementary spreadsheets in the shared PMC OA mirror (GPU)")
+    ps.add_argument("--out", required=True)
+    ps.add_argument("--mirror", default=None, help="mirror root (default /media/dan/24tb/corpora/pmc_oa; read only)")
+    ps.add_argument("--pmcids", default=None, help="file with one PMCID per line (a pilot or targeted list)")
+    ps.add_argument("--jobs", type=int, default=None, help="CPU workers (default: half the CPUs minus 2)")
+    ps.add_argument("--nice", type=int, default=10)
+    ps.add_argument("--index", type=Path, default=None, help="stream index (e.g. a decoy index)")
+    ps.add_argument("--margin-bits", type=float, default=None, help="evidence margin (default 36)")
+    ps.add_argument("--max-rows", type=int, default=None, help="rows read per sheet (default 100000)")
+    ps.add_argument("--file-timeout", type=int, default=None, help="seconds per file (default 120)")
+    ps.add_argument("--cpu", action="store_true", help="no GPU: fingerprint matching only")
+    ps.add_argument("--ext", default=None, help="only these file types, comma-separated (e.g. xls)")
+    ps.set_defaults(fn=cmd_pmc_sheets)
+
+    fs = sub.add_parser("fileset", help="screen the data and table files of a folder of paper folders (GPU); "
+                                        "ordered data only: see `screen` for raster plots")
+    fs.add_argument("roots", nargs="+", help="folders whose subfolders are papers")
+    fs.add_argument("--out", required=True)
+    fs.add_argument("--jobs", type=int, default=None, help="CPU workers (default: half the CPUs minus 2)")
+    fs.add_argument("--nice", type=int, default=10)
+    fs.add_argument("--index", type=Path, default=None, help="stream index (e.g. the VBA or a decoy index)")
+    fs.add_argument("--margin-bits", type=float, default=None, help="evidence margin (default 30)")
+    fs.add_argument("--file-timeout", type=int, default=None, help="seconds per file (default 120)")
+    fs.add_argument("--cpu", action="store_true", help="no GPU: fingerprint matching only")
+    fs.add_argument("--ext", default=None, help="only these file types, comma-separated (e.g. sav,docx)")
+    fs.set_defaults(fn=cmd_fileset)
+
+    rt = sub.add_parser("review-tables", help="build a standalone HTML reviewer for a Europe PMC table run")
+    rt.add_argument("--run", required=True, help="output folder of `rngdetect europepmc`")
+    rt.add_argument("--triage", default=None, help="per-article triage CSV (category, note)")
+    rt.add_argument("--context", default=None, help="article context JSON (default: RUN/review_context.json)")
+    rt.add_argument("--corpus", default=None, help="folder of *.xml.gz shards (default: the 2026-07-25 dump)")
+    rt.add_argument("--out", default=None, help="HTML file (default: RUN_reviewer.html)")
+    rt.add_argument("--jobs", type=int, default=8)
+    rt.set_defaults(fn=cmd_review_tables)
 
     v = sub.add_parser("verify", help="print reproduction script and comparison table for a result JSON")
     v.add_argument("result")

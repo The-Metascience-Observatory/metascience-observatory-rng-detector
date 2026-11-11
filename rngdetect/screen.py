@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -175,7 +176,20 @@ def screen_file(path: str | Path, index_dir: Path | None = None, deep: bool = Fa
     try:
         index = _index(index_dir)
         result["provenance"] = stamp(str(index.path))
+        from .sources import archive as _archive, raster as _raster, tabular as _tabular
+        _raster.SKIPPED.clear()
+        _tabular.ROWS_SKIPPED.clear()
+        _archive.SKIPPED.clear()
         seqs = registry.extract(path)
+        if _archive.SKIPPED:
+            result["archive_members_skipped"] = [{"member": m, "reason": why} for m, why in _archive.SKIPPED]
+        if _tabular.ROWS_SKIPPED:
+            result["rows_skipped"] = sum(n for _, n in _tabular.ROWS_SKIPPED)
+        if _raster.SKIPPED:
+            skips: dict[str, int] = {}
+            for _, why in _raster.SKIPPED:
+                skips[why] = skips.get(why, 0) + 1
+            result["images_skipped"] = skips
         result["n_sequences"] = len(seqs)
         result["source_kinds"] = sorted({s.provenance.source_kind for s in seqs})
         result["sequence_stats"] = sequence_stats(seqs)
@@ -196,7 +210,11 @@ def screen_file(path: str | Path, index_dir: Path | None = None, deep: bool = Fa
 
 
 def _safe_name(path: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(path).name)[:150]
+    """Result file name: the input's basename plus a short hash of its full path. Files with the same
+    name in different folders ("Study 1 Data.csv" under several papers) would otherwise share one
+    result file, and all but the first would be skipped as already done."""
+    h = hashlib.sha1(str(Path(path).resolve()).encode()).hexdigest()[:8]
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(path).name)[:150] + "." + h
 
 
 class _Timeout(Exception):
@@ -240,8 +258,11 @@ def collect_paths(inputs: list[str]) -> list[str]:
     return paths
 
 
-def _init_worker(nice: int) -> None:
+def _init_worker(nice: int, margin: float | None = None) -> None:
     import os
+    if margin is not None:
+        from .match import evidence
+        evidence.set_margin(margin)
     for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ.setdefault(var, "1")
     if nice:
@@ -253,23 +274,26 @@ def _init_worker(nice: int) -> None:
 
 def screen_paths(inputs: list[str], out_dir: str | Path, jobs: int = 8, index_dir: Path | None = None,
                  deep: bool = False, nice: int = 10, gpu: bool = False, log=print,
-                 matchers: tuple[str, ...] = ALL_MATCHERS) -> None:
+                 matchers: tuple[str, ...] = ALL_MATCHERS, margin: float | None = None) -> None:
+    """`margin`: evidence margin in bits (default evidence.MARGIN_BITS = 10, per sequence). For a set
+    with N sequences, 10 + log2(N) keeps the expected chance matches over the whole set near 2^-10."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = collect_paths(inputs)
-    log(f"{len(paths)} files -> {out_dir} with {jobs} workers" + (" (GPU)" if gpu else "") + (" (deep)" if deep else ""))
+    log(f"{len(paths)} files -> {out_dir} with {jobs} workers" + (" (GPU)" if gpu else "") + (" (deep)" if deep else "")
+        + (f", margin {margin} bits" if margin is not None else ""))
     t0 = time.time()
     tasks = [(p, str(out_dir), index_dir, deep, gpu, tuple(matchers)) for p in paths]
     counts: dict[str, int] = defaultdict(int)
     if jobs <= 1:
-        _init_worker(nice)
+        _init_worker(nice, margin)
         it = map(_worker, tasks)
     else:
         if gpu:   # CUDA cannot be used in forked children
             import multiprocessing as mp
-            pool = mp.get_context("spawn").Pool(jobs, initializer=_init_worker, initargs=(nice,))
+            pool = mp.get_context("spawn").Pool(jobs, initializer=_init_worker, initargs=(nice, margin))
         else:
-            pool = Pool(jobs, initializer=_init_worker, initargs=(nice,))
+            pool = Pool(jobs, initializer=_init_worker, initargs=(nice, margin))
         it = pool.imap_unordered(_worker, tasks, chunksize=1)
     for k, (path, status) in enumerate(it, 1):
         counts[status] += 1
