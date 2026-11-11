@@ -199,6 +199,10 @@ The index holds 26,489 streams (1,104 seeds × 24 stream types, R and Stata limi
 below 2^31) of 16,000 draws, with 388 million fingerprints in one sorted shard per stream type.
 Sharding keeps the build under 1 GB of memory and lets a new generator be added as a shard.
 
+Confirmed cases are written up as standalone reproduction folders (published values, a
+replay script, checks) in the sibling folder `../rng-reproductions/`. They do not depend on
+`rngdetect`.
+
 ## Viewing findings in the workbench
 
 `rngdetect export-workbench` turns a screening run into findings-v2 runs the
