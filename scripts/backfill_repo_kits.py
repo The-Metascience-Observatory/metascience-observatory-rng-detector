@@ -126,7 +126,8 @@ def patch_readme(text, sec, kitdir):
 
 
 PAPER = Path(sys.argv[sys.argv.index("--paper") + 1]).resolve() if "--paper" in sys.argv else None
-gits = sorted((PAPER or SCREEN).glob("*/.git" if PAPER else "*/*/.git"))
+gits = (sorted(PAPER.glob("*/.git")) if PAPER else      # paper folders, and grouped ones (likely_innocent/<doi>/)
+        sorted({g.resolve() for g in [*SCREEN.glob("*/*/.git"), *SCREEN.glob("*/*/*/.git")]}))
 if PAPER and not gits:
     raise SystemExit(f"no repo (a subfolder with .git) in {PAPER}")
 for git in gits:
