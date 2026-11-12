@@ -1,0 +1,136 @@
+"""QA gate for one paper folder of rng_europepmc_screen: its triage note and, if it has one, its
+reproduction repo, against the layout rules in prompts/reproduction_repo_agent.md.
+
+usage: python scripts/check_repo.py PAPER_FOLDER [--no-run]
+
+Prints one line per check (ok / BAD / warn) and exits 1 if any check is BAD. --no-run skips
+running the replay scripts.
+"""
+import glob
+import re
+import subprocess
+import sys
+import unicodedata
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from rngdetect.sources.jats_tables import fix_text  # noqa: E402
+
+F = Path(sys.argv[1]).resolve()
+RUN = "--no-run" not in sys.argv
+bad, warn = [], []
+
+
+def check(ok, what, level="BAD"):
+    print(f"  {'ok  ' if ok else level + ' '} {what}")
+    if not ok:
+        (bad if level == "BAD" else warn).append(what)
+
+
+def norm(s):
+    s = unicodedata.normalize("NFKC", fix_text(s))
+    for a, b in (("−", "-"), ("–", "-"), ("—", "-"), ("’", "'"), ("‘", "'"), ("“", '"'), ("”", '"')):
+        s = s.replace(a, b)
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def run(cmd, cwd):
+    try:
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=900,
+                           env={**__import__("os").environ, "OMP_NUM_THREADS": "1"})
+    except subprocess.TimeoutExpired:
+        return 124, "timeout"
+    return r.returncode, ((r.stdout.strip().splitlines() or [r.stderr.strip()[-200:]])[-1])[:160]
+
+
+print("folder:", F.name)
+triage = F / "rng_triage.md"
+check(triage.exists(), "rng_triage.md exists")
+decision = None
+if triage.exists():
+    t = triage.read_text()
+    m = re.search(r"^\**Category\**:?\**\s*([ABC])\b", t, re.M | re.I)
+    check(bool(m), "triage note states 'Category: A/B/C'")
+    m = re.search(r"^\**Decision\**:?\**\s*(repo|note only|not reproducible)", t, re.M | re.I)
+    check(bool(m), "triage note states 'Decision: repo / note only / not reproducible'")
+    decision = m.group(1).lower() if m else None
+
+repos = [Path(p) for p in sorted(glob.glob(str(F / "PMC*-*/"))) if (Path(p) / ".git").exists()]
+check(len(repos) <= 1, f"at most one repo ({len(repos)} found)")
+if decision == "repo":
+    check(len(repos) == 1, "decision is 'repo' and a repo exists")
+elif decision and repos:
+    check(False, f"decision is '{decision}' but a repo exists")
+
+xml = next(iter(sorted(glob.glob(str(F / "*.xml")))), None)
+article = norm(" ".join(ET.parse(xml).getroot().itertext())) if xml else ""
+
+for R in repos:
+    print("repo:", R.name)
+    check(re.fullmatch(r"PMC\d+-[a-z0-9]+(-[a-z0-9]+){0,4}", R.name) is not None, "repo name PMC<id>-<up to 5 words>")
+    readme = (R / "README.md").read_text() if (R / "README.md").exists() else ""
+    lines = readme.splitlines()
+    check(bool(lines) and lines[0].startswith('# Reproducing data in "')
+          and lines[0].endswith('" with a random number generator'), "title format")
+    check(bool(re.search(r"^## Summary|^\*\*Summary", readme, re.M)) or
+          (len(lines) > 3 and any(l.startswith("- ") for l in lines[1:12])), "summary bullets under the title")
+    check("Found with `rngdetect` version" in readme, "rngdetect version line")
+    check(not re.search(r"^#+ How it was found", readme, re.M | re.I), "no 'how it was found' section")
+    check(bool(lines) and lines[-1].startswith("**Funding stated"), "funding statement is the last line")
+    check("federal funder" not in readme.lower(), "no 'federal funder' wording")
+    check("prepared with AI assistance (" in readme, "About text with the AI-assistance line")
+    check(not re.search(r"\b(fabricat\w*|fraud\w*|fake\w*|misconduct)\b", readme, re.I), "no loaded words")
+    check("<!-- rngdetect-kit:start -->" in readme and (R / "rngdetect_replay_kit").is_dir(),
+          "replay kit backfilled (scripts/backfill_repo_kits.py --paper)")
+    words = len(re.sub(r"<!-- rngdetect-kit:start -->.*?<!-- rngdetect-kit:end -->", "", readme, flags=re.S).split())
+    check(words <= 2400, f"README length {words} words (target about 1,800)", "BAD" if words > 3000 else "warn")
+    widest = max([l.count("|") - 1 for l in lines if l.startswith("|") and "rngdetect-kit" not in l] + [0])
+    check(widest <= 12, f"widest markdown table {widest} columns (target about 10)", "warn")
+    check(not (R / ".github").exists(), "no .github/")
+    gi = (R / ".gitignore").read_text() if (R / ".gitignore").exists() else ""
+    check("sources/" in gi, ".gitignore has sources/")
+    tracked = subprocess.run(["git", "-C", str(R), "ls-files"], capture_output=True, text=True).stdout.split()
+    check(not [t for t in tracked if t.startswith("sources/")], "nothing under sources/ is tracked")
+    for f in ("README.md", "replay.py", "compare.csv", "requirements.txt", ".gitignore"):
+        check(f in tracked, f"{f} committed")
+    status = subprocess.run(["git", "-C", str(R), "status", "--porcelain"], capture_output=True, text=True).stdout
+    check(not status.strip(), "working tree clean (everything committed)")
+    log = subprocess.run(["git", "-C", str(R), "log", "--format=%B"], capture_output=True, text=True).stdout
+    check("Co-Authored-By:" in log or "Prepared with AI assistance" in log, "commit trailer present")
+    remote = subprocess.run(["git", "-C", str(R), "remote", "-v"], capture_output=True, text=True).stdout
+    check(not remote.strip() or "Metascience-Observatory-Reproductions" in remote, "remote, if any, is the reproductions org")
+    if (R / "compare.csv").exists():
+        head = (R / "compare.csv").read_text(encoding="utf-8", errors="replace").splitlines()[0].lower()
+        check("published" in head and "generated" in head and "diff" in head, "compare.csv has published/generated/diff")
+        check(not re.search(r"(^|,|_)match(,|$)", head), "compare.csv has no match column")
+    own = [p for p in R.glob("*.py")]
+    check(not any(re.search(r"^\s*(import|from)\s+rngdetect", p.read_text(), re.M) for p in own),
+          "no repo script imports rngdetect")
+    # quotations: "..." spans of 30+ characters must be in the article XML (supplementary quotes
+    # and section titles can legitimately miss: a warning, listed for a person to look at)
+    flat = readme.replace("\n", " ")
+    quotes = re.findall(r'`"(.{30,}?)"`', flat)
+    rest = re.sub(r"`[^`]*`", " ", flat)
+    quotes += re.findall(r'(?:^|[\s(—:])"([^"]{30,}?)"(?=[\s.,;:)]|$)', rest)
+    missing = []
+    for q in quotes:
+        parts = [p for p in (x.strip() for x in re.split(r"\.\.\.|…|\[[^\]]*\]", norm(q))) if len(p) >= 12]
+        if parts and not all(p in article for p in parts):
+            missing.append(q)
+    check(not missing, f"{len(quotes) - len(missing)} of {len(quotes)} quotations found in the article XML", "warn")
+    for q in missing[:6]:
+        print("       not in XML:", q[:140])
+    if RUN:
+        for f, cmd in (("replay.py", ["python3", "replay.py"]), ("checks.py", ["python3", "checks.py"]),
+                       ("replay.m", ["octave", "--no-gui", "--quiet", "replay.m"]), ("replay.R", ["Rscript", "replay.R"])):
+            if (R / f).exists():
+                rc, last = run(cmd, R)
+                check(rc == 0, f"{f}: exit {rc} | {last}")
+        if (R / "rngdetect_replay_kit/replay.py").exists():
+            rc, last = run(["python3", "replay.py"], R / "rngdetect_replay_kit")
+            print(f"  info rngdetect_replay_kit/replay.py: exit {rc} | {last}")
+        subprocess.run(["git", "-C", str(R), "checkout", "--", "."], capture_output=True)   # replays rewrite compare.csv
+
+print(f"RESULT: {'FAIL' if bad else 'PASS'} ({len(bad)} bad, {len(warn)} warnings)")
+sys.exit(1 if bad else 0)

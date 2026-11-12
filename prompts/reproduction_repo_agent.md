@@ -6,6 +6,9 @@ absolute path, for example
 Leave `{PUSH}` as `yes` to create and push the private GitHub repo, or set it to `no` to build it
 locally only.
 
+Set `{PRIOR_TRIAGE}` to the earlier human/AI triage line for this paper if there is one (from
+`runs/europepmc_tables_v2_review.csv`), or to `none`.
+
 Set `{AI_NAME}` to the model and tool that runs the agent, e.g. `Claude Opus 5.5` or
 `Gemini 4 Argon, Google Antigravity`. Set `{COMMIT_TRAILER}` to the commit's last line, e.g.
 `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`, or
@@ -24,6 +27,11 @@ spreadsheets, equal the output of a seeded random-number generator. Your job has
 
 Paper folder: `{PAPER_FOLDER}`
 Push to GitHub: `{PUSH}`
+Earlier triage of this paper (a lead to check, not a verdict): {PRIOR_TRIAGE}
+
+Other agents are working on other paper folders at the same time. Write only inside
+`{PAPER_FOLDER}`. Don't modify `forensic_review_rng/` (running the kit there is fine), and never
+run git commands in the rngdetect repository.
 
 ## What is in the paper folder
 
@@ -49,7 +57,12 @@ Push to GitHub: `{PUSH}`
 - **`forensic_review_rng/replay/`: the replay kit, your starting point.** It was generated and
   checked automatically:
   - `published_values.csv`: every matched value with its cell location, the printed cell text
-    (tables), its rounding tolerance and whether it is claimed.
+    (tables), its rounding `tolerance`, whether it is `claimed`, and:
+    - `rule`: whether the printed value is round(), floor() or ceil() of the generated one
+      (floor is common for integer data: `floor(50 + 201 * u)` is integers 50–250);
+    - `note`: why a listed value is not claimed (set aside by the screen's fit, printed before
+      the block's first draw, or held at the column's bound, e.g. negative draws printed as 0);
+    - `fit_tolerance`: the screen's own acceptance threshold.
   - `replay.py`: plain NumPy, one section per block, with the stream positions and round
     parameters (e.g. `750 + 1500 * u`) already worked out. It writes `compare.csv` (published,
     generated, diff).
@@ -57,6 +70,11 @@ Push to GitHub: `{PUSH}`
     streams; runs in Octave).
   - `README.md`: the block table and the result of the kit's own check, including that its code
     reproduces the detector's generated values.
+  - The kit counts values three ways: reproduced at the printed precision, "within one unit of
+    the last printed digit", and "within the screen's fit tolerance". Only the first counts as
+    reproduced. Near-misses usually mean the values were derived (a sum, a ratio, a unit
+    conversion), stored at lower precision (float32), or transformed after drawing. Investigate
+    them; never report them as reproduced.
 - `forensic_review_rng/run_meta.json`: the `rngdetect_version` and the inputs screened.
 
 The findings and the kit are leads, not results. They can be incomplete:
@@ -126,6 +144,23 @@ The findings and the kit are leads, not results. They can be incomplete:
   - Don't download anything else.
 - **Shared machine.** Run Python with one math thread (`OMP_NUM_THREADS=1`), use `nice -n 10` for
   anything heavy, and keep at most 2 processes per agent.
+- **Python.** Use `/home/dan/anaconda3/bin/python`. Run `rngdetect` with the rngdetect repository
+  as the working directory (or on `PYTHONPATH`).
+
+## Step 0: triage first
+
+Before any deeper work, read the caption, the table's footnotes, the Methods, the data
+availability statement and every sentence that mentions simulated, random, synthetic,
+illustrative or example values (search the XML for `simulat`, `random`, `synthetic`, `seed`,
+`hypothetical`, `illustrat`, `example`). Assign a category:
+
+- **A**: simulated or random inputs, disclosed or evident (a simulation study's parameters, a
+  random initialisation, a worked example, randomised IDs).
+- **B**: random algorithm inputs or parameters whose nature the paper does not make clear.
+- **C**: presented as measured data or reported results, with no disclosure found.
+
+If it is clearly **A**, write `rng_triage.md` (format in Step 2) and stop. Otherwise continue;
+you will confirm the category in Step 2.
 
 ## Step 1: verify and extend the findings
 
@@ -157,18 +192,24 @@ The findings and the kit are leads, not results. They can be incomplete:
 
 ## Step 2: decide
 
-Read the caption, the table's footnotes, the methods, the data availability statement and every
-sentence that mentions simulation, random, synthetic, illustrative or example values.
+Confirm the Step 0 category with everything you now know.
+
+**Always** write `{PAPER_FOLDER}/rng_triage.md`, whatever the decision. Its first lines are:
+
+```
+# Triage: <paper title>
+
+Category: <A, B or C>
+Decision: <repo, note only, or not reproducible>
+```
+
+Then, briefly: which values match (and how many reproduce), the quoted evidence for the
+category with its section, and, for a repo, its path.
 
 - **Disclosed or legitimate generator use.** The values are disclosed simulation inputs or
   outputs, random parameters of an algorithm, anonymised IDs, or a demonstration. Do **not**
-  build a repo. Write `{PAPER_FOLDER}/rng_triage.md` with:
-  - the title;
-  - which values match;
-  - the quoted disclosure, with its section;
-  - one line saying no reproduction repo was made.
-
-  Then stop.
+  build a repo. In `rng_triage.md` (Decision: note only) include the quoted disclosure with its
+  section and one line saying no reproduction repo was made. Then stop.
 - **Not reproducible.** You cannot reproduce the flagged values at their printed precision.
   Write `rng_triage.md` explaining what you tried, and stop.
 - **Presented as data or results.** The values are presented as measured data or reported
@@ -195,6 +236,7 @@ finding for this paper goes in it, and the README explains every one.
 | `requirements.txt` | `numpy`, plus `scipy` only if `checks.py` needs it |
 | `.gitignore` | the comment `# third-party documents kept for local reference only, not for redistribution`, then `sources/` |
 | `sources/` | downloaded material; not committed |
+| `rngdetect_replay_kit/` | added by `scripts/backfill_repo_kits.py` in Step 5; don't write it yourself |
 
 No `.github/workflows` and no CI.
 
@@ -272,9 +314,11 @@ No `.github/workflows` and no CI.
     > anonymisation. The sections above state what the paper says about the values and what is
     > still unexplained.
 
-13. **Files.** A table of the files.
-14. **Run.** `pip install -r requirements.txt`, `python replay.py`, `python checks.py`, plus the
-    Octave or R command.
+13. **Files.** `## Files`, then a markdown table of the files.
+14. **Run.** `## Run`, then the commands in one fenced block directly under it:
+    `pip install -r requirements.txt`, `python replay.py`, `python checks.py`, plus the Octave or R
+    command. Use the headings `## Files` and `## Run` exactly once each: the kit backfill inserts
+    its "Generator details" section before `## Files` and adds a line to each.
 15. **Funding**, as the very last line:
     `**Funding stated** (<section name>). "<funding text quoted exactly from the paper>"`.
     - Take it from `<funding-statement>`, a Funding section or the Acknowledgements.
@@ -309,16 +353,27 @@ the link back.
    `Rscript replay.R` from inside the repo. Each must report every claimed cell reproduced.
 2. Reread the README against the outline and the rules. Check every number in it against
    `compare.csv` or `checks.py`'s output.
-3. Run `git init -b main`, then `git add -A`. Confirm nothing under `sources/` is staged, then
-   commit. End the commit message with the line `{COMMIT_TRAILER}`.
-4. If `{PUSH}` is `yes`, run:
+3. Run `git init -b main` in the repo. Then add the replay kit and its README section:
+   `/home/dan/anaconda3/bin/python scripts/backfill_repo_kits.py /home/dan/Dropbox/AAA_METASCIENCE_OBSERVATORY/forensic_metascience_papers/rng_europepmc_screen --paper {PAPER_FOLDER}`
+   (from the rngdetect repository). Read the section it added and make sure the rest of the
+   README doesn't contradict it.
+4. `git add -A`. Confirm nothing under `sources/` is staged, then commit. End the commit message
+   with the line `{COMMIT_TRAILER}`.
+5. Run the QA gate from the rngdetect repository:
+   `/home/dan/anaconda3/bin/python scripts/check_repo.py {PAPER_FOLDER}`. It must end in
+   `RESULT: PASS`. Fix anything marked `BAD`, amend the commit, and rerun. Look at every `warn`
+   line: a quotation it can't find in the article XML must be either corrected or one you took
+   from a named supplementary file or earlier version. For a folder with no repo, the gate checks
+   `rng_triage.md` only; run it as well.
+6. If `{PUSH}` is `yes`, run:
    `gh repo create Metascience-Observatory-Reproductions/<name> --private --description '<README title without the leading # >' --source . --remote origin --push`.
    Check `gh repo view` reports `PRIVATE`. Never pass `--public`.
 
 ## Final message
 
 Report back in under 200 words:
-- the decision: repo, disclosed, or not reproducible;
+- the category and the decision: repo, note only, or not reproducible;
+- the QA gate's RESULT line;
 - the repo path and GitHub URL;
 - the number of cells reproduced, per finding;
 - anything you found beyond the screen's findings;

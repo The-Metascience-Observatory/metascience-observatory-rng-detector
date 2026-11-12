@@ -2,7 +2,8 @@
 
 Copies <paper>/forensic_review_rng/replay/ to <repo>/rngdetect_replay_kit/, runs it there, and
 adds a "Generator details" section (before "## Files") plus Files/Run entries to the README.
-Idempotent: a previous backfill is replaced.  Usage: scripts/backfill_repo_kits.py SCREEN_DIR [--dry OUT_DIR]
+Idempotent: a previous backfill is replaced.
+Usage: scripts/backfill_repo_kits.py SCREEN_DIR [--paper PAPER_FOLDER] [--dry OUT_DIR]
 """
 import re
 import shutil
@@ -124,7 +125,11 @@ def patch_readme(text, sec, kitdir):
     return head + "\n## Files\n" + "\n".join(bl) + "\n\n## Run\n" + "\n".join(tl) + ("\n" if not tail.endswith("\n") or True else "")
 
 
-for git in sorted(SCREEN.glob("*/*/.git")):
+PAPER = Path(sys.argv[sys.argv.index("--paper") + 1]).resolve() if "--paper" in sys.argv else None
+gits = sorted((PAPER or SCREEN).glob("*/.git" if PAPER else "*/*/.git"))
+if PAPER and not gits:
+    raise SystemExit(f"no repo (a subfolder with .git) in {PAPER}")
+for git in gits:
     repo, paper = git.parent, git.parent.parent
     src = paper / "forensic_review_rng" / "replay"
     dst = repo / KIT
