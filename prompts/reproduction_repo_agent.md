@@ -250,8 +250,9 @@ No `.github/workflows` and no CI.
   - For categorical cells, leave `diff` blank and compare as text.
 - There is no match column. The pass or fail decision lives in `replay.py`'s exit code.
 
-**`README.md` outline** (aim for at most about 1,800 words; the hand-built examples are
-1,200–1,800):
+**`README.md` outline** (aim for at most about 1,800 words, never more than 2,200 not counting
+the kit's "Generator details" section; the hand-built examples are 1,200–1,800). Put long lists of
+secondary observations in `checks.py`'s output and summarise them in the README:
 
 1. **Title.** `# Reproducing data in "<exact paper title>" with a random number generator`.
    Directly under it, a **Summary** of 3–5 plain bullets: what is reproduced (cells, where), by
@@ -306,7 +307,8 @@ No `.github/workflows` and no CI.
     >
     > The match was replayed independently and reviewed against the paper's text. The scripts and
     > this write-up were prepared with AI assistance ({AI_NAME}); `replay.py` fails unless every
-    > published cell is reproduced.
+    > cell it reports as reproduced equals the published value, and any published cell that does
+    > not reproduce is listed under "Not explained".
     >
     > **Reading it.** A reproduced column shows that the published numbers equal a generator's
     > output. It does not show how they got there. There can be innocent explanations, such as a

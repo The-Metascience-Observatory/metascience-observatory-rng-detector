@@ -84,7 +84,7 @@ for R in repos:
     check("<!-- rngdetect-kit:start -->" in readme and (R / "rngdetect_replay_kit").is_dir(),
           "replay kit backfilled (scripts/backfill_repo_kits.py --paper)")
     words = len(re.sub(r"<!-- rngdetect-kit:start -->.*?<!-- rngdetect-kit:end -->", "", readme, flags=re.S).split())
-    check(words <= 2400, f"README length {words} words (target about 1,800)", "BAD" if words > 3000 else "warn")
+    check(words <= 2000, f"README length {words} words (target about 1,800, limit 2,200)", "BAD" if words > 2200 else "warn")
     widest = max([l.count("|") - 1 for l in lines if l.startswith("|") and "rngdetect-kit" not in l] + [0])
     check(widest <= 12, f"widest markdown table {widest} columns (target about 10)", "warn")
     check(not (R / ".github").exists(), "no .github/")
