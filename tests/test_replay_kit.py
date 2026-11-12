@@ -118,3 +118,48 @@ def test_significant_figures_newlines_and_unlisted_outliers(tmp_path):
     assert kit["python"]["reproduced"] == kit["python"]["claimed"] == 22   # 12 + 10; 2 unclaimed
     src = (paper / "forensic_review_rng/replay/replay.py").read_text()
     assert "Aspect ratio of the rods" in src and "0.125 + 4.875" in src
+
+
+def _kit(tmp_path, hits):
+    paper = tmp_path / "paper"
+    (paper / "forensic_review_rng").mkdir(parents=True, exist_ok=True)
+    rows = [{"slug": f"r{k}", "computed": {"blocks": [{}]}} for k in range(len(hits))]
+    kit = write_kit(paper, [{"file": h["file"], "hits": [h]} for h in hits], {"findings": rows})
+    return kit, paper / "forensic_review_rng/replay"
+
+
+def test_float_noise_floor_rule_and_values_clipped_at_a_bound(tmp_path):
+    """Corpus cases: spreadsheet float noise (8.959999999999997 for 8.96), whole numbers that are
+    floor() of the draw, and Likert scores clipped to 1..5."""
+    noisy = _hit("numpy_legacy:uniform", 5489, 0, 30, 8.4, 1.2, 2, tmp_path / "a.xlsx", 0)
+    noisy["observed"] = [v + 3e-15 for v in noisy["observed"]]
+    floor = _hit("numpy_legacy:uniform", 11, 5, 40, 1.0, 9.0, 0, tmp_path / "b.xlsx", 1)
+    floor["observed"] = np.floor(np.asarray(floor["generated"])).tolist()
+    likert = _hit("numpy_legacy:normal:even", 7, 0, 60, 3.0, 1.6, 0, tmp_path / "c.xlsx", 2)
+    likert["observed"] = np.clip(np.round(likert["generated"]), 1, 5).tolist()
+    kit, d = _kit(tmp_path, [noisy, floor, likert])
+    assert kit["python"]["exit"] == 0, kit["python"]
+    rows = list(csv.DictReader(open(d / "published_values.csv")))
+    assert {r["rule"] for r in rows if r["block"] == "F2B1"} == {"floor"}
+    held = [r for r in rows if r["block"] == "F3B1" and r["claimed"] == "0"]
+    assert held and all("bound" in r["note"] for r in held)
+    assert all(float(r["published"]) in (1.0, 5.0) for r in held)
+    assert float(next(r for r in rows if r["block"] == "F1B1")["tolerance"]) > 1e-3   # 2 decimals, not 15
+
+
+def test_values_past_the_printed_precision_but_within_the_screens_fit(tmp_path):
+    h = _hit("numpy_legacy:uniform", 3, 0, 30, 100.0, 50.0, 2, tmp_path / "a.xlsx")
+    h["observed"] = (np.asarray(h["observed"]) + np.where(np.arange(30) % 3 == 0, 0.012, 0.0)).tolist()
+    kit, d = _kit(tmp_path, [h])
+    assert kit["python"]["exit"] == 1 and kit["n_within_fit"] > 0, kit["python"]
+
+
+@pytest.mark.skipif(not shutil.which("Rscript"), reason="no R")
+def test_mixed_python_and_r_paper_writes_both_compare_files(tmp_path):
+    py = _hit("numpy_legacy:uniform", 42, 0, 20, 1.0, 2.0, 3, tmp_path / "a.xlsx", 0)
+    r = _hit("r_mt:uniform", 42, 0, 20, 1.0, 2.0, 3, tmp_path / "b.xlsx", 1)
+    kit, d = _kit(tmp_path, [py, r])
+    assert kit["all_reproduced"] is True, kit
+    for name, block in (("compare.csv", "F1B1"), ("compare_R.csv", "F2B1")):
+        rows = list(csv.DictReader(open(d / name)))
+        assert len(rows) == 20 and {x["block"] for x in rows} == {block} and all(x["generated"] for x in rows)

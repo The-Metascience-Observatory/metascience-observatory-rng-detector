@@ -52,7 +52,7 @@ PY_FAMILIES = {"numpy_legacy", "numpy_pcg64", "numpy_mt19937", "python_random"}
 # ------------------------------------------------------------------------------ helpers
 
 def _decimals(x: float) -> int:
-    s = repr(float(x))
+    s = f"{float(x):.12g}"     # 12 significant digits drop spreadsheet float noise (8.959999999999997)
     if "e" in s or "E" in s:
         m, e = s.lower().split("e")
         d = len(m.split(".")[1].rstrip("0")) if "." in m else 0
@@ -234,13 +234,18 @@ def _plan_block(hit: dict, bid: str) -> dict:
     claimed = np.array([i not in clipped for i in range(len(obs))])
     tol = _tolerances(obs)
     det = np.asarray(hit.get("generated") or [], dtype=float)
+    note = np.array(["set aside by the screen's fit" if not c else "" for c in claimed], dtype=object)
     if claimed.sum() > n and len(det) == len(obs):     # the fit left out points it did not list
         resid = np.where(claimed, np.abs(obs - det), -1.0)
         for i in np.argsort(-resid)[: int(claimed.sum()) - n]:
             claimed[i] = False
+            note[i] = "left out by the screen's fit"
     kind = hit.get("kind")
     plan = {"id": bid, "hit": hit, "spec": spec, "seed": seed, "offset": off, "n": n, "obs": obs,
-            "claimed": claimed, "tol": tol, "a_fit": a, "b_fit": b, "kind": kind,
+            "claimed": claimed, "tol": tol, "a_fit": a, "b_fit": b, "kind": kind, "note": note,
+            "rule": "round", "clipped_at_bound": 0,
+            # the screen's own acceptance (match.affine.tolerance): 1.5 x precision or 1e-4 x range
+            "fit_tol": max(1.5 * float(tol.max()), 1e-4 * (float(np.ptp(obs[claimed])) if claimed.any() else 0.0)),
             "lang": ("python" if spec.generator in PY_FAMILIES else "r" if spec.generator == "r_mt" else None)}
     m = len(obs)
     plan["n"] = n = m                         # the window the block covers, claimed or not
@@ -254,11 +259,47 @@ def _plan_block(hit: dict, bid: str) -> dict:
     lead = max(0, -off)                      # values printed before the block's first draw
     if lead:
         claimed[:lead] = False
+        note[:lead] = "printed before the block's first draw"
     plan["lead"] = lead
     stream = generate(spec, seed, off + n) if off + n > 0 else np.empty(0)
     draws = np.concatenate([np.full(lead, np.nan), stream[max(off, 0):off + n]])
-    ra, rb, d, excess = _snap(a, b, draws, obs, tol, claimed)
-    plan.update(draws=draws, a=ra, b=rb, decimals_of_params=d, generated=ra + rb * draws, excess=excess)
+    # the printed value is round(), floor() or ceil() of the generated one at the printed precision
+    # (floor puts the generated value in [v, v + step), within half a step of v + step/2). floor(a + b u)
+    # = round(a - step/2 + b u), so the rules fit equally well; keep the one with the roundest map
+    # (integer scores drawn as floor(1 + 5 u) read better than round(0.5 + 5 u)), round on a tie.
+    shifts = {"round": 0.0, "floor": 1.0, "ceil": -1.0}
+
+    def choose(cl):
+        coarse = bool(cl.any()) and float(tol[cl].min()) >= 5e-7
+        fits = [(rule, _snap(a, b, draws, obs + sh * tol, tol, cl))
+                for rule, sh in shifts.items() if rule == "round" or coarse]
+        feasible = [f for f in fits if f[1][3] is None]     # no exact map: say round, not a rule it fits no better
+        return (min(feasible, key=lambda f: 99 if f[1][2] is None else f[1][2]) if feasible else fits[0])
+
+    rule, fit = choose(claimed)
+    # values held at the column's bound (a negative draw printed as 0, a Likert 0.4 printed as 1):
+    # only when no map reproduces the block, set aside the values printed at the column's minimum
+    # (maximum) that the screen's fit or the best map puts below (above) it, refit, and claim back
+    # any of them the new map reproduces.
+    if fit[3] is not None and claimed.sum() >= 3:
+        lo, hi = obs[claimed].min(), obs[claimed].max()
+        cand = np.zeros(len(obs), bool)
+        for g in ([det] if len(det) == len(obs) else []) + [fit[0] + fit[1] * draws]:
+            with np.errstate(invalid="ignore"):
+                cand |= claimed & (((obs == lo) & (g < lo - tol)) | ((obs == hi) & (g > hi + tol)))
+        if 0 < cand.sum() <= claimed.sum() - 3:
+            rule2, fit2 = choose(claimed & ~cand)
+            g2 = fit2[0] + fit2[1] * draws
+            with np.errstate(invalid="ignore"):
+                cand &= ~(np.abs(obs + shifts[rule2] * tol - g2) <= tol)
+            if cand.any():
+                claimed &= ~cand
+                note[cand] = "held at the column's bound (clipped)"
+                rule, fit = choose(claimed)
+                plan["clipped_at_bound"] = int(cand.sum())
+    ra, rb, d, excess = fit
+    plan.update(draws=draws, a=ra, b=rb, decimals_of_params=d, generated=ra + rb * draws, excess=excess,
+                rule=rule, shift=shifts[rule])
     return plan
 
 
@@ -312,17 +353,25 @@ def _py_source(plans: list[dict]) -> str:
         "for r in rows:",
         "    b, i = r['block'], int(r['index'])",
         "    pub, tol, claimed = float(r['published']), float(r['tolerance']), r['claimed'] == '1'",
+        "    # printed = round(), floor() or ceil() of the generated value at the printed precision",
+        "    centre = pub + {'round': 0.0, 'floor': tol, 'ceil': -tol}[r['rule']]",
         "    g = GEN.get(b)",
-        "    gen = None if g is None or g[i] != g[i] else float(g[i])",
-        "    ok = gen is not None and abs(pub - gen) <= tol",
-        "    near = gen is not None and not ok and abs(pub - gen) <= 3 * tol   # one unit of the last digit",
-        "    k = tally.setdefault(b, [0, 0, 0, 0])",
+        "    if g is None:",
+        "        tally.setdefault(b, [0, 0, 0, 0, 0])[1] += claimed   # not a Python block (see replay.R)",
+        "        continue",
+        "    gen = None if g[i] != g[i] else float(g[i])",
+        "    miss = None if gen is None else abs(centre - gen)",
+        "    ok = gen is not None and miss <= tol",
+        "    near = gen is not None and not ok and miss <= 3 * tol   # one unit of the last digit",
+        "    fit = gen is not None and not ok and not near and miss <= float(r['fit_tolerance'])   # the screen's own tolerance",
+        "    k = tally.setdefault(b, [0, 0, 0, 0, 0])",
         "    k[0] += ok and claimed",
         "    k[1] += claimed",
         "    k[2] += gen is not None",
         "    k[3] += near and claimed",
+        "    k[4] += fit and claimed",
         "    d = None if gen is None else pub - gen",
-        "    out.append({'block': b, 'index': i, 'location': r['location'], 'published': r['published'],",
+        "    out.append({'block': b, 'index': i, 'location': r['location'], 'published': r['published'], 'rule': r['rule'],",
         "                'generated': '' if gen is None else repr(gen),",
         "                'diff': '' if d is None else ('0' if d == 0 else f'{d:.2e}'), 'claimed': r['claimed']})",
         "if GEN:   # with no Python blocks (R only), replay.R writes compare.csv",
@@ -330,17 +379,20 @@ def _py_source(plans: list[dict]) -> str:
         "        w = csv.DictWriter(f, list(out[0]))",
         "        w.writeheader()",
         "        w.writerows(out)",
-        "ok = n = skipped = near = 0",
-        "for b, (k_ok, k_n, k_gen, k_near) in tally.items():",
+        "ok = n = skipped = near = fit = 0",
+        "for b, (k_ok, k_n, k_gen, k_near, k_fit) in tally.items():",
         "    if k_gen == 0:",
         "        print(f'{b}: not replayed in Python')",
         "        skipped += 1",
         "        continue",
-        "    print(f'{b}: {k_ok} of {k_n} claimed values reproduced' + (f'; {k_near} more within one unit of the last printed digit' if k_near else ''))",
+        "    print(f'{b}: {k_ok} of {k_n} claimed values reproduced' + (f'; {k_near} more within one unit of the last printed digit' if k_near else '')",
+        "          + (f'; {k_fit} more within the screen\\'s fit tolerance' if k_fit else ''))",
         "    ok += k_ok",
         "    n += k_n",
         "    near += k_near",
+        "    fit += k_fit",
         "print(f'\\n{ok} of {n} claimed values reproduced' + (f' ({near} more within one unit of the last printed digit)' if near else '')",
+        "      + (f' ({fit} more within the screen\\'s fit tolerance)' if fit else '')",
         "      + (f' ({skipped} block(s) not replayed in Python)' if skipped else '') + '.')",
         "if n == 0:",
         "    print('No block of this paper is replayed in Python; see replay.R / README.md.')",
@@ -371,27 +423,31 @@ def _r_source(plans: list[dict]) -> str | None:
             out.append(f"{w} <- stream[{p['offset'] + 1}:{p['offset'] + p['n']}]")
         out.append(f'gen[["{p["id"]}"]] <- {_lit(p["a"])} + {_lit(p["b"])} * {w}')
         out.append("")
-    out += ["ok <- 0; n <- 0; near <- 0; cmp <- list()",
+    out += ["ok <- 0; n <- 0; near <- 0; fitn <- 0; cmp <- list()",
             "for (b in names(gen)) {",
             "  rows <- pub[pub$block == b, ]",
             "  g <- gen[[b]][rows$index + 1]",
+            "  shift <- ifelse(rows$rule == 'floor', 1, ifelse(rows$rule == 'ceil', -1, 0)) * rows$tolerance",
             "  dd <- rows$published - g",
             "  cmp[[b]] <- data.frame(block = b, index = rows$index, location = rows$location,",
-            "                         published = rows$published,",
+            "                         published = rows$published, rule = rows$rule,",
             "                         generated = ifelse(is.na(g), '', formatC(g, digits = 17, format = 'g')),",
             "                         diff = ifelse(is.na(dd), '', ifelse(dd == 0, '0', sprintf('%.2e', dd))),",
             "                         claimed = rows$claimed, stringsAsFactors = FALSE)",
-            "  d <- abs(dd)",
+            "  d <- abs(dd + shift)   # printed = round(), floor() or ceil() of the generated value",
             "  cl <- rows$claimed == 1",
             "  hit <- !is.na(g) & d <= rows$tolerance & cl",
             "  nr <- !is.na(g) & !hit & d <= 3 * rows$tolerance & cl   # one unit of the last digit",
-            "  cat(sprintf('%s: %d of %d claimed values reproduced%s\\n', b, sum(hit), sum(cl),",
-            "              if (sum(nr) > 0) sprintf('; %d more within one unit of the last printed digit', sum(nr)) else ''))",
-            "  ok <- ok + sum(hit); n <- n + sum(cl); near <- near + sum(nr)",
+            "  ft <- !is.na(g) & !hit & !nr & d <= rows$fit_tolerance & cl   # the screen's own tolerance",
+            "  cat(sprintf('%s: %d of %d claimed values reproduced%s%s\\n', b, sum(hit), sum(cl),",
+            "              if (sum(nr) > 0) sprintf('; %d more within one unit of the last printed digit', sum(nr)) else '',",
+            "              if (sum(ft) > 0) sprintf(\"; %d more within the screen's fit tolerance\", sum(ft)) else ''))",
+            "  ok <- ok + sum(hit); n <- n + sum(cl); near <- near + sum(nr); fitn <- fitn + sum(ft)",
             "}",
             f"write.csv(do.call(rbind, cmp), \"{cmp_name}\", row.names = FALSE, fileEncoding = \"UTF-8\")",
-            "cat(sprintf('\\n%d of %d claimed values reproduced in R%s.\\n', ok, n,",
-            "            if (near > 0) sprintf(' (%d more within one unit of the last printed digit)', near) else ''))",
+            "cat(sprintf('\\n%d of %d claimed values reproduced in R%s%s.\\n', ok, n,",
+            "            if (near > 0) sprintf(' (%d more within one unit of the last printed digit)', near) else '',",
+            "            if (fitn > 0) sprintf(\" (%d more within the screen's fit tolerance)\", fitn) else ''))",
             "quit(status = if (ok == n && n > 0) 0 else 1)", ""]
     return "\n".join(out)
 
@@ -426,7 +482,8 @@ def _m_source(plans: list[dict], kit: Path) -> str | None:
                  else f"u = stream({p['offset'] + 1}:{p['offset'] + p['n']});"),
                 f"g = {_lit(p['a'])} + {_lit(p['b'])} * u;",
                 f"pub = [{pub}]';", f"tol = [{tol}]';", f"cl = [{cl}]' == 1;",
-                "k = abs(pub - g) <= tol & cl;",
+                (f"k = abs(pub + {_lit(p['shift'])} * tol - g) <= tol & cl;   % printed = {p['rule']}() of the generated value"
+                 if p.get("shift") else "k = abs(pub - g) <= tol & cl;"),
                 f"fprintf('{p['id']}: %d of %d claimed values reproduced\\n', nnz(k), nnz(cl));",
                 "ok = ok + nnz(k); n = n + nnz(cl);", ""]
     out.append("fprintf('\\n%d of %d claimed values reproduced in MATLAB/Octave.\\n', ok, n);")
@@ -507,7 +564,8 @@ def _write_kit(paper_dir: Path, results: list[dict], doc: dict, *, check: bool,
                 csv_rows.append({"block": p["id"], "finding": rows[fi - 1].get("id") or rows[fi - 1].get("slug"),
                                  "index": i, "location": loc["location"], "cell_text": loc["cell_text"],
                                  "published": repr(float(v)), "tolerance": repr(float(p["tol"][i])),
-                                 "claimed": "1" if p["claimed"][i] else "0"})
+                                 "rule": p["rule"], "fit_tolerance": repr(float(p["fit_tol"])),
+                                 "claimed": "1" if p["claimed"][i] else "0", "note": p["note"][i]})
     with open(kit / "published_values.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, list(csv_rows[0]))
         w.writeheader()
@@ -545,6 +603,8 @@ def _write_kit(paper_dir: Path, results: list[dict], doc: dict, *, check: bool,
         summary["translation_ok"] = bad == 0
     m = re.search(r"\((\d+) more within one unit", (summary.get("python") or {}).get("summary") or "")
     summary["n_last_digit"] = int(m.group(1)) if m else 0
+    m = re.search(r"\((\d+) more within the screen's fit", (summary.get("python") or {}).get("summary") or "")
+    summary["n_within_fit"] = int(m.group(1)) if m else 0
     checks = [c for c in (summary.get("python"), summary.get("r"), summary.get("octave")) if c]
     summary["all_reproduced"] = (bool(checks) and all(c.get("exit") == 0 for c in checks)
                                  and summary["translation_ok"] is not False and summary["n_blocks_not_replayable"] == 0)
@@ -560,7 +620,8 @@ def _write_kit(paper_dir: Path, results: list[dict], doc: dict, *, check: bool,
                       "clipped_indices": sorted((p["hit"].get("extra") or {}).get("clipped_indices") or [])})
             if "a" in p and p["lang"]:
                 b["replay_params"] = {"a": p["a"], "b": p["b"], "decimals": p["decimals_of_params"],
-                                      "form": "a + b * draw",
+                                      "form": "a + b * draw", "printed_as": p.get("rule", "round"),
+                                      "clipped_at_bound": p.get("clipped_at_bound", 0),
                                       "misses_printed_precision_by_steps": p.get("excess")}
         row.setdefault("computed", {})["replay_kit"] = {
             "dir": summary["dir"], "blocks": [p["id"] for p in mine],
@@ -590,12 +651,17 @@ def _readme(plans: list[dict], summary: dict) -> str:
     for p in plans:
         mp = (f"`{_lit(p['a'])} + {_lit(p['b'])} * {_family_word(p['spec'])}`" if "a" in p and p["lang"]
               else p.get("why_not", ""))
-        note = (f"; best map misses by {p['excess']:.2f} rounding steps" if p.get("excess") else "")
+        note = (f"; printed as {p['rule']}()" if p.get("rule", "round") != "round" else "")
+        note += (f"; {p['clipped_at_bound']} held at the column's bound" if p.get("clipped_at_bound") else "")
+        note += (f"; best map misses by {p['excess']:.2f} rounding steps" if p.get("excess") else "")
         lines.append(f"| {p['id']} | {_describe(p['hit'])} | `{p['spec'].name}`, {p['seed']} | "
                      f"{p['offset']}-{p['offset'] + p['n'] - 1} | {mp} | {int(p['claimed'].sum())} claimed{note} |")
     lines += ["", "Notes:",
               "- `published` is the value as the screen read it. For tables, `cell_text` in `published_values.csv`",
               "  is the printed cell; check it (a decimal comma such as `0,343` may have been read as 343).",
               "- Each block reseeds; consecutive stream positions mean one program drew them in order.",
-              "- `tolerance` is half the rounding step of the most precise value in the block.", ""]
+              "- `tolerance` is half the rounding step of each printed value. `rule` says whether the printed",
+              "  value is round(), floor() or ceil() of the generated one. `fit_tolerance` is the screen's own",
+              "  acceptance (1.5 x precision or 1e-4 x the column's range); values past the printed precision",
+              "  but within it are counted separately. `note` says why a listed value is not claimed.", ""]
     return "\n".join(lines)

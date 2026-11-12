@@ -44,7 +44,7 @@ def code(spec, seed, mp, n):
 def section(kitdir, results):
     rows = []
     for line in (kitdir / "README.md").read_text().splitlines():
-        m = re.match(r"\| (F\d+B\d+) \| (.*) \| `([^`]+)`, (\d+) \| (\d+)-(\d+) \| `([^`]+)` \| (\d+) claimed \|$", line)
+        m = re.match(r"\| (F\d+B\d+) \| (.*) \| `([^`]+)`, (\d+) \| (\d+)-(\d+) \| `([^`]+)` \| (\d+) claimed[^|]*\|$", line)
         if not m:
             continue
         blk, where, spec, seed, lo, hi, mp, claimed = m.groups()
