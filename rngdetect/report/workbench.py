@@ -673,6 +673,9 @@ def export(run_dir: Path, project: Path, *, push: bool = False, dry_run: bool = 
     docs = []
     for paper_dir, res in sorted(by_paper.items()):
         doc, meta = build_document(paper_dir, res)
+        if doc["findings"] and not dry_run:
+            from .replay_kit import write_kit
+            write_kit(paper_dir, res, doc)
         validate_document(doc)
         state = doc["channels"][CHANNEL]["state"]
         report["channel_states"][state] = report["channel_states"].get(state, 0) + 1
@@ -1133,7 +1136,8 @@ def _add_triage_note(doc: dict, rec: dict) -> None:
 def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None,
                      verdicts: Path | None = None, corpus: Path | None = None, jobs: int = 8,
                      push: bool = False, dry_run: bool = False, sheet_runs: list[Path] | None = None,
-                     triage: Path | None = None, report_path: Path | None = None, log=print) -> dict:
+                     triage: Path | None = None, report_path: Path | None = None, log=print,
+                     replay_kits: bool = True, check_kits: bool = True) -> dict:
     """Paper folders and `forensic_review_rng/` runs for a `rngdetect europepmc` table run.
 
     Default: every article with a hit. `pmcids` restricts to (or, for articles without hits,
@@ -1146,7 +1150,9 @@ def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None
     and no table hit are found through `run_dir`'s manifests and created the same way.
     `triage`: the table review CSV (category, pmcid, note); each paper's category is added to its
     rows' notes as a preliminary triage, never as a review decision.
-    `report_path`: where the export report goes (default `<run_dir>.workbench_export.json`)."""
+    `report_path`: where the export report goes (default `<run_dir>.workbench_export.json`).
+    `replay_kits`: write `forensic_review_rng/replay/` (standalone replay code for every finding,
+    `replay_kit.write_kit`); `check_kits` runs it and records the result in each finding."""
     _toolkit()
     from .table_review import load_hits
     run_dir, project = Path(run_dir), Path(project)
@@ -1182,8 +1188,9 @@ def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None
               "dry_run": dry_run, "sheet_runs": [str(r) for r in sheet_runs or []],
               "n_sheet_articles": len(sheet_hits), "n_sheet_hits": sum(len(v) for v in sheet_hits.values()),
               "n_sheet_files": 0, "n_sheet_findings": 0, "n_sheet_findings_cells_exact": 0,
-              "n_triage_notes": 0}
+              "n_triage_notes": 0, "replay_kits": {}}
     started = run_info.get("started_at")
+    from .replay_kit import write_kit
     options = {k: run_info.get(k) for k in ("margin_bits", "gpu", "jobs", "index", "n_streams", "corpus")}
     docs: list[tuple[Path, dict, dict]] = []
     by_pmcid: dict[str, tuple[Path, dict]] = {}
@@ -1209,6 +1216,9 @@ def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None
             if pmcid in triage_of:
                 _add_triage_note(doc, triage_of[pmcid])
                 report["n_triage_notes"] += 1
+            if doc["findings"] and replay_kits:
+                kit = write_kit(paper_dir, results, doc, check=check_kits)
+                report["replay_kits"][kit.get("all_reproduced")] = report["replay_kits"].get(kit.get("all_reproduced"), 0) + 1
             validate_document(doc)
             meta["source"] = {"kind": EPMC_SOURCE, "shard": shard, "pmcid": pmcid,
                               "pmcid_ver": facts["pmcid_ver"], "doi": facts["doi"]}
@@ -1309,3 +1319,60 @@ def import_verdicts(csv_path: Path, by_pmcid: dict[str, tuple[Path, dict]], *, l
     log(f"verdicts: {stats['n_papers_applied']} paper(s) from {stats['n_rows']} CSV row(s); "
         f"{len(stats['unmatched_pmcids'])} unmatched, {len(stats['unknown_verdicts'])} unknown verdict(s)")
     return stats
+
+
+def fill_replay_kits(project: Path, run_dir: Path, *, sheet_runs: list[Path] | None = None,
+                     only: list[str] | None = None, check: bool = True, log=print) -> dict:
+    """Write the replay kit of every existing Europe PMC paper folder in `project` and add it to
+    the folder's `findings.v2.json`, without re-exporting the paper. The hits come from the same
+    runs the export used (`run_dir` and `sheet_runs`); a paper whose findings no longer line up
+    with its hits (the runs changed since the export) is reported and left alone.
+    `only`: folder names or PMCIDs to restrict to."""
+    from .replay_kit import write_kit
+    from .table_review import load_hits
+    project = Path(project)
+    by_art: dict[str, list[dict]] = defaultdict(list)
+    for h in load_hits(Path(run_dir)):
+        by_art[h["context"]["pmcid"]].append(h)
+    sheet_hits = _load_sheet_hits([Path(r) for r in sheet_runs or []])
+    report = {"n_papers": 0, "n_kits": 0, "all_reproduced": 0, "not_all_reproduced": [], "skipped": []}
+    for paper_dir in sorted(p for p in project.iterdir() if (p / RUN_DIR_NAME / "findings.v2.json").exists()):
+        try:
+            meta = json.loads((paper_dir / RUN_DIR_NAME / "run_meta.json").read_text())
+        except (OSError, ValueError):
+            continue
+        pmcid = (meta.get("source") or {}).get("pmcid")
+        if only and paper_dir.name not in only and pmcid not in only:
+            continue
+        report["n_papers"] += 1
+        doc = json.loads((paper_dir / RUN_DIR_NAME / "findings.v2.json").read_text())
+        if not doc.get("findings"):
+            continue
+        xml = paper_dir / f"{paper_dir.name}.xml"
+        results = [{"file": str(xml), "hits": [{**h, "file": str(xml)} for h in by_art.get(pmcid, [])]}]
+        files: dict[str, list[dict]] = defaultdict(list)
+        for h in sheet_hits.get(pmcid, []):
+            files[Path(h["file"]).name].append({k: v for k, v in h.items() if k != "_run_dir"})
+        for name, hs in files.items():
+            dst = paper_dir / SUPPLEMENT_DIR / name
+            results.append({"file": str(dst), "hits": [{**h, "file": str(dst)} for h in hs]})
+        kit = write_kit(paper_dir, results, doc, check=check)
+        if kit.get("error"):
+            report["skipped"].append({"paper": paper_dir.name, "pmcid": pmcid, "why": kit["error"]})
+            log(f"  skip {paper_dir.name}: {kit['error']}")
+            continue
+        validate_document(doc)
+        _write_json(paper_dir / RUN_DIR_NAME / "findings.v2.json", doc)
+        report["n_kits"] += 1
+        if kit.get("all_reproduced"):
+            report["all_reproduced"] += 1
+        else:
+            report["not_all_reproduced"].append({"paper": paper_dir.name, "pmcid": pmcid,
+                                                 "python": (kit.get("python") or {}).get("summary"),
+                                                 "r": (kit.get("r") or {}).get("summary"),
+                                                 "octave": (kit.get("octave") or {}).get("summary"),
+                                                 "translation_ok": kit.get("translation_ok"),
+                                                 "not_replayable": kit.get("n_blocks_not_replayable")})
+        if report["n_kits"] % 20 == 0:
+            log(f"  {report['n_kits']} kits written, {report['all_reproduced']} fully reproduced")
+    return report

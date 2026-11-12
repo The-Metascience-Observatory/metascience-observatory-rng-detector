@@ -110,6 +110,14 @@ def cmd_coverage(a):
     print(coverage_summary(df))
 
 
+def cmd_replay_kits(a):
+    from .report.workbench import fill_replay_kits
+    only = [l.strip() for l in Path(a.only).read_text().split() if l.strip()] if a.only else None
+    rep = fill_replay_kits(Path(a.project), Path(a.europepmc), sheet_runs=[Path(r) for r in a.pmc_sheets or []],
+                           only=only, check=not a.no_check)
+    print(json.dumps(rep, indent=1))
+
+
 def cmd_export_workbench(a):
     if a.europepmc:
         from .report.workbench import export_europepmc
@@ -296,6 +304,15 @@ def main(argv=None):
                    "each paper's category is added to its table rows' notes, never as a review decision")
     x.add_argument("--jobs", type=int, default=8, help="(--europepmc) shard readers")
     x.set_defaults(fn=cmd_export_workbench)
+
+    rk = sub.add_parser("replay-kits", help="write and check the standalone replay kit "
+                        "(forensic_review_rng/replay/) of every Europe PMC paper folder in PROJECT")
+    rk.add_argument("project")
+    rk.add_argument("--europepmc", required=True, help="the `rngdetect europepmc` table run the folders came from")
+    rk.add_argument("--pmc-sheets", nargs="+", default=None, metavar="SHEETS_RUN", help="spreadsheet runs, as for the export")
+    rk.add_argument("--only", default=None, help="file of folder names or PMCIDs to restrict to")
+    rk.add_argument("--no-check", action="store_true", help="write the kits without running them")
+    rk.set_defaults(fn=cmd_replay_kits)
 
     ep = sub.add_parser("europepmc", help="screen the tables of a local Europe PMC JATS dump (GPU)")
     ep.add_argument("--out", required=True)

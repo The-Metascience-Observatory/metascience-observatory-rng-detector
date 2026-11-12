@@ -91,9 +91,21 @@ generator families.
 | Excel Analysis ToolPak, Data Analysis > Random Number Generation with a Random Seed: `atp_win` (Excel for Windows) and `atp_mac` (Excel for Mac) | Uniform and Normal, generated natively | The tool is the C library's `srand(seed)` then `rand()/RAND_MAX` per cell, read from the disassembly of the Mac add-in (Excel 16.116). Windows: Microsoft's `rand()` (`x <- 214013x + 2531011`, 15 bits out), so every uniform is k/32767; seeds above 32767 are not indexed. Mac: Apple's `rand()` (`x <- 16807x mod 2^31-1`). Normal is not `NORM.S.INV`: a bisection against the Abramowitz-Stegun 26.2.17 CDF to 3e-7, reproduced as such (variant `bisect`). The Windows variant is inferred (same source, Microsoft's `rand()`), and neither has been compared with numbers produced by Excel. Unseeded runs, the fill order across several variables and the dialog's other distributions are not covered (`rngdetect/generators/atp.py`) |
 
 Seeds: 0 to 1023 plus the ones people type (42, 123, 1234, 12345, years 1990 to 2030, 31415,
-666, 777, 999, 9999, 2^31−1, 5489 (MT19937's default seed: MATLAB's default state), 123456789 (Stata's launch seed), ...). See `rngdetect/generators/seeds.py`.
+666, 777, 999, 9999, 2^31−1, 5489 (MT19937's default seed: MATLAB's default state), 123456789 (Stata's launch seed), 2000000 (SPSS's default `SET SEED`/`SET MTINDEX`), ...). See `rngdetect/generators/seeds.py`.
 
-Deferred: MATLAB `randn` without an export, legacy MATLAB generators (`rand('state', s)`, `rand('seed', s)`), Stata `rnormal()` without an export, Excel `RAND()`/`RANDARRAY()` (cannot be seeded), the Analysis ToolPak's Random Number Generation with a blank seed and its non-normal, non-uniform distributions, Box–Muller normals in VBA, SPSS, Octave, Julia, torch/jax, integer draws
+Programs that repeat a fixed seed when none is set (a fresh session or run gives the same numbers):
+
+| Program | Default | Covered |
+|---|---|---|
+| Stata | 123456789 at every launch | yes, both generators; hits note "also a fresh Stata session" |
+| SPSS | `SET SEED` / `SET MTINDEX` 2000000 | seed indexed for the other generators; SPSS's own generators not yet (`scripts/spss_export_streams.sps`) |
+| MATLAB | seed 0, which MATLAB maps to MT19937 seed 5489 | yes (`rand`); `randn` needs the export |
+| Excel VBA `Rnd` without `Randomize` | state 327680 at session start | yes (`vba_fresh`) |
+| WinBUGS | fixed starting seed | no: generator not reimplemented |
+| Simulink random blocks | seed 0; Band-Limited White Noise 23341; reset at each simulation start | no: generator not reimplemented |
+| Mplus | `SEED`, `STSEED`, `BSEED` all 0 | no: generator undocumented |
+
+Deferred: MATLAB `randn` without an export, legacy MATLAB generators (`rand('state', s)`, `rand('seed', s)`), Stata `rnormal()` without an export, Excel `RAND()`/`RANDARRAY()` (cannot be seeded), the Analysis ToolPak's Random Number Generation with a blank seed and its non-normal, non-uniform distributions, WinBUGS, Simulink random blocks and Mplus (each starts from a fixed seed by default, so worth indexing if its generator becomes reproducible), Box–Muller normals in VBA, SPSS (its generators are undocumented; `scripts/spss_export_streams.sps` exports streams, starting with the 2000000 default and a fresh session), Octave, Julia, torch/jax, integer draws
 (`randint`), and other families (exponential, gamma, binomial).
 
 ### Acceptance rule and evidence tiers
@@ -107,6 +119,16 @@ log2(search size) by 10 bits, so fewer than 1 in 1,000 such searches would produ
 chance. This rule adapts by itself: rounded spreadsheet columns need more points than PDF
 coordinates, and a short block found against the whole index needs more points than one
 found under a seed already known from the same page.
+
+File-type tier (`screen` only): a data file saved by a program gets an extra pass against only that
+program's generators (`config.NATIVE_GENERATORS`: `.dta` → Stata, `.rds`/`.rdata` → R, `.mat` →
+MATLAB, `.npy` → NumPy, Excel files → VBA and the ToolPak, `.sav` → SPSS once indexed), at every
+seed and offset. The smaller search lowers the bar by log2(all streams / native streams), less one
+bit for testing a second family. Under the main index that is about 1.6 bits for Stata and 2 bits
+for R, under one extra data point. The larger gain is coverage: without `--deep`, rounded and
+order-free columns are otherwise checked only against the shortlist seeds. Every file is still
+checked against every generator. Hits from this pass carry `extra.native_tier`. The corpus
+runners (`europepmc`, `pmc-sheets`, `fileset`) already scan every stream and do not run it.
 
 - **Tier 1**: ordered (or trend-plus-noise) match on a data axis, n ≥ 20, at least 30 bits beyond the search size.
 - **Tier 2**: other ordered matches, or an order-free match with at least 20 excess bits.
@@ -327,9 +349,41 @@ This builds one self-contained HTML page with no network access, one card per ar
   - Export them to CSV, and import that CSV to restore them.
 - For localhost access, `.claude/launch.json` defines a `reviewer` static server (port 8765).
 
-Confirmed cases are written up as standalone reproduction folders (published values, a
-replay script, checks) in the sibling folder `../rng-reproductions/`. They do not depend on
-`rngdetect`.
+Each confirmed case is written up as its own git repository (published values, replay
+scripts, checks, write-up), which does not depend on `rngdetect`.
+- **Location:** inside the case's paper folder, named after the case. For example,
+  `forensic_metascience_papers/rng_europepmc_screen/10.1155--2014--198015/PMC4106113-liver-volumes/`.
+- **GitHub:** each is pushed as a **private** repository to the
+  [Metascience-Observatory-Reproductions](https://github.com/Metascience-Observatory-Reproductions)
+  organisation. A case is made public only once its report has gone out.
+
+## Replay kits
+
+Every exported paper folder gets `forensic_review_rng/replay/`, which is runnable code that
+regenerates each matched value. It is written by `rngdetect.report.replay_kit` from the screen's
+own fits and checked when written. The kit contains:
+- `published_values.csv`: every matched value with its table cell or spreadsheet cell, the
+  printed cell text, and its rounding tolerance.
+- `replay.py`: plain NumPy, with no `rngdetect` import. It has one section per block: seed, stream
+  positions, and the roundest parameters that still reproduce every value (`750 + 1500 * u`, not
+  `749.999…`). The parameters come from the screen's fit, or from a minimax fit when the fit
+  misses by a hair. It writes `compare.csv` (published, generated, diff) and exits non-zero unless
+  every claimed value is within half its printed rounding step. Values within one unit of the last
+  printed digit are counted separately.
+- `replay.R` for R streams, and `replay.m` with an MT19937 state file for streams MATLAB's
+  `rng(seed); rand` emits identically (it also runs in Octave).
+
+The export runs each replay and checks that the emitted code computes exactly what the
+detector's stream definitions give. It records the outcome in each finding as
+`computed.replay_kit`, and adds `a`, `b`, `replay_params` and `tolerance` to every listed block.
+Existing folders are filled in without a re-export:
+
+    PYTHONPATH=../forensic-metascience-ai-toolkit/src:. python -m rngdetect.cli replay-kits PROJECT \
+        --europepmc runs/europepmc_tables_v2 --pmc-sheets SHEETS_RUN [SHEETS_RUN ...]
+
+A kit is a starting point for a reproduction repo, not one. It reseeds for every block and does
+not look for derived columns, neighbouring blocks or other tables. Its published values are as
+the screen parsed them, so check them against `cell_text`.
 
 ## Viewing findings in the workbench
 
