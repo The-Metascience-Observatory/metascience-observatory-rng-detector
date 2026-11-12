@@ -100,13 +100,14 @@ Programs that repeat a fixed seed when none is set (a fresh session or run gives
 | Stata | 123456789 at every launch | yes, both generators; hits note "also a fresh Stata session" |
 | SPSS | `SET SEED` / `SET MTINDEX` 2000000 | seed indexed for the other generators; SPSS's own generators not yet (`scripts/spss_export_streams.sps`) |
 | MATLAB | seed 0, which MATLAB maps to MT19937 seed 5489 | yes (`rand`); `randn` needs the export |
+| MATLAB R2006b and earlier | `rand`/`randn` v5 generators at state 0 | with the export (`matlab_v5`, seed 0) |
 | Excel VBA `Rnd` without `Randomize` | state 327680 at session start | yes (`vba_fresh`) |
 | WinBUGS | fixed starting seed | no: generator not reimplemented |
 | Simulink random blocks | seed 0; Band-Limited White Noise 23341; reset at each simulation start | no: generator not reimplemented |
 | Mplus | `SEED`, `STSEED`, `BSEED` all 0 | no: generator undocumented |
 
-Deferred: MATLAB `randn` without an export, legacy MATLAB generators (`rand('state', s)`, `rand('seed', s)`), Stata `rnormal()` without an export, Excel `RAND()`/`RANDARRAY()` (cannot be seeded), the Analysis ToolPak's Random Number Generation with a blank seed and its non-normal, non-uniform distributions, WinBUGS, Simulink random blocks and Mplus (each starts from a fixed seed by default, so worth indexing if its generator becomes reproducible), Box–Muller normals in VBA, SPSS (its generators are undocumented; `scripts/spss_export_streams.sps` exports streams, starting with the 2000000 default and a fresh session), Octave, Julia, torch/jax, integer draws
-(`randint`), and other families (exponential, gamma, binomial).
+Deferred: MATLAB `randn` and legacy generators (`rand('state', s)`, `rand('seed', s)`, indexed as `matlab_v5`/`matlab_v4`) without an export (`scripts/matlab_export_randn.m`, checked with `rngdetect matlab-check`), Stata `rnormal()` without an export, Excel `RAND()`/`RANDARRAY()` (cannot be seeded), the Analysis ToolPak's Random Number Generation with a blank seed and its non-normal, non-uniform distributions, WinBUGS, Simulink random blocks and Mplus (each starts from a fixed seed by default, so worth indexing if its generator becomes reproducible), Box–Muller normals in VBA, SPSS (its generators are undocumented; `scripts/spss_export_streams.sps` exports streams, starting with the 2000000 default and a fresh session), Octave, Julia, torch/jax, integer draws
+(`randint`; MATLAB `randi`/`randperm` are exported for when this lands), and other families (exponential, gamma, binomial).
 
 ### Acceptance rule and evidence tiers
 

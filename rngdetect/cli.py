@@ -40,6 +40,11 @@ def cmd_matlab_seeds(a):
     print("\n".join(str(s) for s in default_seeds(a.max_seed)))
 
 
+def cmd_matlab_check(a):
+    from .generators.matlab import check_export
+    print("\n".join(check_export(a.dir)))
+
+
 def cmd_stata_seeds(a):
     from .generators.seeds import default_seeds
     print("\n".join(str(s) for s in default_seeds(a.max_seed) if s <= 2**31 - 1))
@@ -239,6 +244,10 @@ def main(argv=None):
     ms = sub.add_parser("matlab-seeds", help="print the seed list for scripts/matlab_export_randn.m")
     ms.add_argument("--max-seed", type=int, default=1023)
     ms.set_defaults(fn=cmd_matlab_seeds)
+
+    mc = sub.add_parser("matlab-check", help="check a MATLAB export (rand vs Python, randi/randperm, legacy seeds)")
+    mc.add_argument("--dir", type=Path, default=None, help="default ~/.cache/rngdetect/matlab_export")
+    mc.set_defaults(fn=cmd_matlab_check)
 
     ss = sub.add_parser("stata-seeds", help="print the seed list for scripts/stata_export_rnormal.do")
     ss.add_argument("--max-seed", type=int, default=1023)

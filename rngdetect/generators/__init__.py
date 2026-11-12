@@ -18,7 +18,7 @@ from . import atp, matlab, numpy_legacy, numpy_generator, python_random, r_mt, s
 
 @dataclass(frozen=True)
 class StreamSpec:
-    generator: str      # 'numpy_legacy' | 'numpy_pcg64' | 'numpy_mt19937' | 'python_random' | 'r_mt' | 'matlab' | 'stata_mt64' | 'stata_kiss32' | 'vba_*' (vba.MODES) | 'atp_win' | 'atp_mac'
+    generator: str      # 'numpy_legacy' | 'numpy_pcg64' | 'numpy_mt19937' | 'python_random' | 'r_mt' | 'matlab' | 'matlab_v5' | 'matlab_v4' | 'stata_mt64' | 'stata_kiss32' | 'vba_*' (vba.MODES) | 'atp_win' | 'atp_mac'
     family: str         # 'normal' | 'uniform'
     alignment: str      # 'even' | 'odd' | '' (parity of raw doubles consumed before the block)
     variant: str = ""   # e.g. 'normalvariate'
@@ -39,14 +39,20 @@ class StreamSpec:
     def max_seed(self) -> int:
         return {"numpy_legacy": 2**32 - 1, "numpy_pcg64": 2**63, "numpy_mt19937": 2**63,
                 "python_random": 2**63, "r_mt": 2**31 - 1, "matlab": 2**32 - 1,
+                "matlab_v5": 2**32 - 1, "matlab_v4": 2**32 - 1,   # legacy: the export marks rejected seeds
                 "stata_mt64": 2**31 - 1, "stata_kiss32": 2**31 - 1,
                 **dict.fromkeys(vba.MODES, 2**32 - 1), **atp.MAX_SEED}[self.generator]
 
     def index_seeds(self, seeds: list[int]) -> list[int]:
-        """The seeds to index for this stream: those within range, and for VBA one per
-        distinct starting state (the unseeded session stream once)."""
+        """The seeds to index for this stream: those within range, for VBA one per distinct
+        starting state (the unseeded session stream once), and for legacy MATLAB those the
+        export shows MATLAB accepted."""
         ok = [s for s in seeds if s <= self.max_seed]
-        return vba.index_seeds(self.generator, ok) if self.generator in vba.MODES else ok
+        if self.generator in vba.MODES:
+            return vba.index_seeds(self.generator, ok)
+        if self.generator in ("matlab_v5", "matlab_v4"):
+            return matlab.valid_seeds(self.generator, self.family, ok)
+        return ok
 
     def snippet(self, seed: int) -> str:
         """Human-readable code that reproduces this stream."""
@@ -59,6 +65,8 @@ class StreamSpec:
         out = SNIPPETS[(self.generator, self.family, self.variant)].format(seed=seed, align=align)
         if self.generator.startswith("stata") and seed == stata.LAUNCH_SEED:
             out += "   // also a fresh Stata session with no set seed, if these are its first draws"
+        if self.generator == "matlab_v5" and seed == 0:
+            out += "   % also a fresh MATLAB R2006b-or-earlier session, if these are its first draws"
         if self.generator == "numpy_legacy" and self.family == "uniform" and not self.word_shift:
             alias = matlab.rand_alias(seed)
             if alias:
@@ -79,6 +87,10 @@ SNIPPETS = {
     ("r_mt", "normal", ""): "set.seed({seed}); rnorm(n, mean, sd){align}",
     ("r_mt", "uniform", ""): "set.seed({seed}); runif(n, min, max)",
     ("matlab", "normal", ""): "rng({seed}); mu + sigma*randn(n,1)   % MATLAB, or normrnd(mu, sigma, n, 1)",
+    ("matlab_v5", "uniform", ""): "rand('state',{seed}); a + (b-a)*rand(n,1)   % MATLAB legacy v5 generator",
+    ("matlab_v5", "normal", ""): "randn('state',{seed}); mu + sigma*randn(n,1)   % MATLAB legacy v5 generator",
+    ("matlab_v4", "uniform", ""): "rand('seed',{seed}); a + (b-a)*rand(n,1)   % MATLAB legacy v4 generator",
+    ("matlab_v4", "normal", ""): "randn('seed',{seed}); mu + sigma*randn(n,1)   % MATLAB legacy v4 generator",
     ("stata_mt64", "uniform", ""): "set seed {seed}; generate x = runiform(a, b)   // Stata 14+",
     ("stata_mt64", "normal", "invnormal"): "set seed {seed}; generate x = m + s*invnormal(runiform())   // Stata 14+",
     ("stata_mt64", "normal", ""): "set seed {seed}; generate x = rnormal(m, s)   // Stata 14+",
@@ -121,6 +133,10 @@ STREAM_SPECS: list[StreamSpec] = [
     StreamSpec("r_mt", "normal", "odd"),
     StreamSpec("r_mt", "uniform", ""),
     StreamSpec("matlab", "normal", ""),     # needs a MATLAB export; skipped at build time without one
+    StreamSpec("matlab_v5", "uniform", ""), # legacy rand('state',s): same export
+    StreamSpec("matlab_v5", "normal", ""),  # legacy randn('state',s)
+    StreamSpec("matlab_v4", "uniform", ""), # legacy rand('seed',s)
+    StreamSpec("matlab_v4", "normal", ""),  # legacy randn('seed',s)
     StreamSpec("stata_mt64", "uniform", ""),
     StreamSpec("stata_mt64", "normal", "", "invnormal"),
     StreamSpec("stata_kiss32", "uniform", ""),
@@ -141,7 +157,8 @@ _SINGLE: dict[str, Callable[..., np.ndarray]] = {
     "numpy_mt19937": numpy_generator.generate_mt19937,
     "python_random": python_random.generate,
     "r_mt": r_mt.generate,
-    "matlab": matlab.generate,
+    **{g: (lambda gen: lambda fam, al, seed, n: matlab.generate(fam, al, seed, n, generator=gen))(g)
+       for g in matlab.GENERATORS},
     "stata_mt64": lambda fam, al, seed, n: stata.generate("mt64", fam, seed, n),
     "stata_kiss32": lambda fam, al, seed, n: stata.generate("kiss32", fam, seed, n),
     **{m: (lambda mode: lambda fam, al, seed, n: vba.generate(mode, fam, seed, n))(m) for m in vba.MODES},
@@ -160,8 +177,8 @@ def generate_many(spec: StreamSpec, seeds: list[int], length: int) -> np.ndarray
     """[n_seeds, length] array. R is batched through one Rscript call, Stata is vectorised; the rest loop."""
     if spec.generator == "r_mt":
         return r_mt.generate_many(spec.family, spec.alignment, seeds, length)
-    if spec.generator == "matlab":
-        return matlab.generate_many(spec.family, spec.alignment, seeds, length)
+    if spec.generator in matlab.GENERATORS:
+        return matlab.generate_many(spec.family, spec.alignment, seeds, length, generator=spec.generator)
     if spec.generator in vba.MODES:                    # vectorised over seeds
         return vba.generate_many(spec.generator, spec.variant or spec.family, seeds, length)
     if spec.generator in atp.MODES:                    # vectorised over seeds

@@ -5,3 +5,5 @@ data/
 runs/
 benchmark/out/
 .claude/settings.local.json
+scripts/*.bin
+scripts/manifest.txt

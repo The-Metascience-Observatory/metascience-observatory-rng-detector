@@ -75,6 +75,8 @@ _GEN_PHRASE = {
     "python_random": ("Python", "random.seed({s})"),
     "r_mt": ("R", "set.seed({s})"),
     "matlab": ("MATLAB", "rng({s})"),
+    "matlab_v5": ("MATLAB (legacy v5 generator)", "rand/randn('state',{s})"),
+    "matlab_v4": ("MATLAB (legacy v4 generator)", "rand/randn('seed',{s})"),
     "stata_mt64": ("Stata", "set seed {s}"),
     "stata_kiss32": ("Stata (13 or earlier)", "set seed {s}"),
     "vba_randomize": ("VBA (Excel macro)", "Rnd -1: Randomize {s}"),

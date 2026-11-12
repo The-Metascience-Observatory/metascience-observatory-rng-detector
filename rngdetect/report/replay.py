@@ -13,6 +13,8 @@ _PRELUDE = {
     "python_random": "import random\nrandom.seed({seed})",
     "r_mt": "set.seed({seed})",
     "matlab": "rng({seed});  % MATLAB",
+    "matlab_v5": "rand('state',{seed}); randn('state',{seed});  % MATLAB legacy v5 generators (rand and randn seeded separately)",
+    "matlab_v4": "rand('seed',{seed}); randn('seed',{seed});  % MATLAB legacy v4 generator (rand and randn seeded separately)",
     "stata_mt64": "set seed {seed}  // Stata 14+ (mt64)",
     "stata_kiss32": "version 13\nset seed {seed}  // Stata 13 or earlier (kiss32)",
     "vba_randomize": "Rnd -1: Randomize {seed}   ' VBA",
@@ -35,6 +37,9 @@ _CALL = {
     ("r_mt", "normal"): "rnorm({n}, {loc}, {scale})",
     ("r_mt", "uniform"): "runif({n}, {lo}, {hi})",
     ("matlab", "normal"): "{loc} + {scale}*randn({n},1)",
+    **{(g, f): c for g in ("matlab_v5", "matlab_v4") for f, c in (
+        ("normal", "{loc} + {scale}*randn({n},1)"),
+        ("uniform", "{lo} + ({hi}-{lo})*rand({n},1)"))},
     ("stata_mt64", "normal"): "generate x = rnormal({loc}, {scale})  // {n} obs",
     ("stata_mt64", "invnormal"): "generate x = {loc} + {scale}*invnormal(runiform())  // {n} obs",
     ("stata_mt64", "uniform"): "generate x = runiform({lo}, {hi})  // {n} obs",
