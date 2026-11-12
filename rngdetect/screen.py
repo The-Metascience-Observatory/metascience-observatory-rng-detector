@@ -53,6 +53,58 @@ def _plausible(s: Sequence) -> bool:
 ALL_MATCHERS = ("ordered", "sorted", "trend", "paired")
 
 
+def native_suffix(file: str) -> str:
+    """Extension of the innermost file (`a.zip::b/x.dta` -> '.dta')."""
+    return Path(str(file).split("::")[-1]).suffix.lower()
+
+
+def native_stream_ids(index: StreamIndex, suffix: str) -> np.ndarray | None:
+    """Streams of the generators native to a file type, or None when there are none in this index
+    or they are the whole index (no smaller search to gain)."""
+    prefixes = config.NATIVE_GENERATORS.get(suffix)
+    if not prefixes:
+        return None
+    ids = np.array([i for i in range(index.n_streams) if index.spec(i).name.startswith(prefixes)], dtype=np.int64)
+    return ids if 0 < len(ids) < index.n_streams else None
+
+
+def _native_pass(seqs, index, done, hits, seeds_by_page, matchers, deep, backend) -> None:
+    """Pass 1b: every sequence not yet explained, against only its file type's native generators, at
+    every seed and offset. Margin raised by NATIVE_EXTRA_BITS for the second family of tests."""
+    from .match import evidence
+    cache: dict[str, np.ndarray | None] = {}
+    base = evidence.MARGIN_BITS
+    evidence.set_margin(base + config.NATIVE_EXTRA_BITS)
+    try:
+        for i, s in enumerate(seqs):
+            if i in done:
+                continue
+            suf = native_suffix(s.provenance.file)
+            if suf not in cache:
+                cache[suf] = native_stream_ids(index, suf)
+            ids = cache[suf]
+            if ids is None:
+                continue
+            found = []
+            if s.ordered and "ordered" in matchers:
+                for b in match_ordered(s, index, restrict_streams=ids, coarse_streams=ids, backend=backend):
+                    found.append(hit_from_block(s, b, index))
+                    seeds_by_page[_page_key(s)].add(index.seed(b.stream_id))
+            cap = SORTED_MAX_POINTS if s.ordered else SORTED_MAX_POINTS_UNORDERED
+            if not found and "sorted" in matchers and SORTED_MIN_POINTS <= len(s) <= cap:
+                full = deep or backend is not None          # every offset on the GPU; the CPU keeps the cap
+                for h in match_sorted(s, index, stream_ids=ids, max_offset=None if full else SORTED_MAX_OFFSET,
+                                      rel_resid=2e-3 if not s.ordered else 1e-4, backend=backend):
+                    found.append(hit_from_sorted(s, h, index))
+            for h in found:
+                h.extra["native_tier"] = suf
+            if found:
+                hits.extend(found)
+                done.add(i)
+    finally:
+        evidence.set_margin(base)
+
+
 def screen_sequences(seqs: list[Sequence], index: StreamIndex, deep: bool = False, gpu: bool = False,
                      matchers: tuple[str, ...] = ALL_MATCHERS) -> list[Hit]:
     """Run the matching logic over the sequences of one file. `matchers` selects the passes:
@@ -81,6 +133,9 @@ def screen_sequences(seqs: list[Sequence], index: StreamIndex, deep: bool = Fals
             seeds_by_page[_page_key(s)].add(index.seed(b.stream_id))
         if blocks:
             done.add(i)
+
+    # pass 1b: file-type native generators (config.NATIVE_GENERATORS), smaller search
+    _native_pass(seqs, index, done, hits, seeds_by_page, matchers, deep, backend)
 
     # pass 2: known seeds on the same page -> exhaustive scan of those seeds' streams
     for i, s in enumerate(seqs):

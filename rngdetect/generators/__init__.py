@@ -58,7 +58,7 @@ class StreamSpec:
         align = ("  # " + "; ".join(notes)) if notes else ""
         out = SNIPPETS[(self.generator, self.family, self.variant)].format(seed=seed, align=align)
         if self.generator.startswith("stata") and seed == stata.LAUNCH_SEED:
-            out += "   // also a fresh Stata session with no set seed"
+            out += "   // also a fresh Stata session with no set seed, if these are its first draws"
         if self.generator == "numpy_legacy" and self.family == "uniform" and not self.word_shift:
             alias = matlab.rand_alias(seed)
             if alias:

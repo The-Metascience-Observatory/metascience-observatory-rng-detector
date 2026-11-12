@@ -17,6 +17,7 @@ import argparse
 import csv
 import json
 import math
+import os
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -85,6 +86,7 @@ def main() -> None:
                        "file_errors": sum(1 for s in stats if s.get("file_error") or s.get("error")),
                        "rows_skipped": sum(s.get("rows_skipped", 0) for s in stats), "n_hits": len(hits)}
         for s in stats:
+            s["file"] = os.path.abspath(s["file"])          # runs may have been given relative roots
             f = files.setdefault(s["file"], {"paper": s["paper"], "path": s["file"], "ext": Path(s["file"]).suffix.lower(),
                                              "bytes": s.get("bytes", 0), "class": "screen", "from_archive": ""})
             f[f"{label}_sequences"] = s["sequences"]
@@ -103,6 +105,7 @@ def main() -> None:
         res = load_screen(Path(run_dir))
         nh = 0
         for r in res:
+            r["file"] = os.path.abspath(r["file"])
             f = files.setdefault(r["file"], {"paper": paper_of(r["file"], roots), "path": r["file"],
                                              "ext": Path(r["file"]).suffix.lower(), "bytes": 0, "class": "screen",
                                              "from_archive": ""})
@@ -170,7 +173,8 @@ def main() -> None:
 
     n_seq = sum(runs[l]["sequences"] for l in primary)
     screenable = [f for f in files.values() if f["class"] == "screen"]
-    never = [f for f in screenable if not any(f"{l}_sequences" in f for l in labels)]
+    junk = lambda f: Path(f["path"]).name.startswith(("._", "~$", "."))      # macOS resource forks, Word lock files
+    never = [f for f in screenable if not junk(f) and not any(f"{l}_sequences" in f for l in labels)]
     data = {
         "project": str(project), "n_papers": len(papers), "n_files": len(files),
         "papers_with_any_screened_file": sum(1 for c in cov if c["files_screened"]),
@@ -183,6 +187,7 @@ def main() -> None:
         "by_class": dict(Counter(f["class"] for f in files.values())),
         "screenable_files_never_screened": len(never),
         "screenable_never_screened_by_ext": dict(Counter(f["ext"] for f in never)),
+        "junk_files_ignored": sum(1 for f in screenable if junk(f)),
         "unreadable": sorted({(f["paper"], Path(f["path"]).name, f.get(f"{l}_error"))
                               for f in files.values() for l in labels if f.get(f"{l}_error")}),
         "not_screenable_by_ext": dict(Counter(f["ext"] for f in files.values() if f["class"] == "skip").most_common(15)),

@@ -31,7 +31,11 @@ from pathlib import Path
 
 import numpy as np
 
-LAUNCH_SEED = 123456789          # Stata's seed at startup, for every generator
+# Stata sets the seed to 123456789 at every launch ([R] set seed; confirmed by StataCorp on
+# Statalist), unchanged across versions and kept when Stata 14 moved to mt64. A fresh session's
+# stream therefore equals `set seed 123456789` only up to the first draw: once numbers have been
+# generated the state has moved on. User seeds must lie in 0 .. 2^31-1.
+LAUNCH_SEED = 123456789
 _U64 = np.uint64
 _NN, _MM = 312, 156
 _MATRIX_A = _U64(0xB5026F5AA96619E9)
