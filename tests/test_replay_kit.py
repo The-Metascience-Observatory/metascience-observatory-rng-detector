@@ -91,6 +91,10 @@ def test_r_streams_replay_in_r(tmp_path):
     assert kit["r"]["exit"] == 0 and kit["r"]["reproduced"] == 60
     py = subprocess.run(["python3", "replay.py"], cwd=paper / "forensic_review_rng/replay", capture_output=True, text=True)
     assert py.returncode == 0                     # nothing to replay in Python is not a failure
+    with open(paper / "forensic_review_rng/replay/compare.csv") as f:   # written by replay.R
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 60 and all(r["generated"] for r in rows)
+    assert all(abs(float(r["published"]) - float(r["generated"])) <= 5e-4 for r in rows)
 
 
 def _sigfig(x, k):
