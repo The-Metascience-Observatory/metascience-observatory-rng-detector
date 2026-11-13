@@ -24,36 +24,67 @@ def run(cmd, cwd):
 
 
 def code(spec, seed, mp, n):
-    fam, dist = spec.split(":")[:2]
+    """(Python cell, MATLAB/R cell) for one block: the calls that regenerate it, including the
+    draws consumed before it (:odd = one uniform before the normals, :wN = N 32-bit words)."""
+    parts = spec.split(":")
+    fam, dist = parts[0], parts[1]
+    odd = "odd" in parts[2:]
+    words = next((int(x[1:]) for x in parts[2:] if re.fullmatch(r"w\d+", x)), 0)
     m = re.fullmatch(r"(\S+) \+ (\S+) \* (\w+)", mp)
+    if not m:
+        return f"`{spec}`, seed {seed}: see `rngdetect_replay_kit/replay.py`", "—"
     a, b = m.group(1), m.group(2)
-    if fam == "numpy_legacy" and dist == "uniform":
-        py = f"`np.random.seed({seed})`, then `{a} + {b} * np.random.random_sample({n})`"
-        mat = "rng('default')" if seed == 5489 else f"rng({seed})"
-        ml = f"`{mat}`, then `{a} + {b} * rand({n}, 1)`"
-        return py, ml
-    if fam == "numpy_legacy" and dist == "normal":
-        return f"`np.random.seed({seed})`, then `np.random.normal({a}, {b}, {n})`", "—"
-    if fam == "r_mt" and dist == "uniform":
-        hi = repr(round(float(a) + float(b), 12))
-        return "— (R's generator)", f"R: `set.seed({seed})`, then `runif({n}, {a}, {hi})`"
-    if fam == "r_mt" and dist == "normal":
-        return "— (R's generator)", f"R: `set.seed({seed})`, then `rnorm({n}, {a}, {b})`"
-    raise SystemExit(f"no wording for {spec}")
+    hi = repr(round(float(a) + float(b), 12))
+    neg = float(b) < 0          # a negative scale: write a + b * z (normal(a, b) rejects b < 0)
+    if fam == "numpy_legacy":
+        pre = [f"`np.random.seed({seed})`"]
+        pre += [f"{words} × `np.random.randint(0, 2**16)`" if words > 1 else "`np.random.randint(0, 2**16)`"] if words else []
+        pre += ["`np.random.random_sample()`"] if odd else []
+        call = (f"`{a} + {b} * np.random.random_sample({n})`" if dist == "uniform"
+                else f"`np.random.normal({a}, {b}, {n})`" if not neg
+                else f"`{a} + {b} * np.random.standard_normal({n})`")
+        ml = "—"
+        if dist == "uniform" and not words and seed != 0:
+            mat = "rng('default')" if seed == 5489 else f"rng({seed})"
+            ml = f"`{mat}`, then `{a} + {b} * rand({n}, 1)`"
+        return ", then ".join(pre + [call]), ml
+    if fam in ("numpy_pcg64", "numpy_mt19937"):
+        mk = (f"np.random.default_rng({seed})" if fam == "numpy_pcg64"
+              else f"np.random.Generator(np.random.MT19937({seed}))")
+        call = (f"`{a} + {b} * rng.random({n})`" if dist == "uniform" else f"`rng.normal({a}, {b}, {n})`"
+                if not neg else f"`{a} + {b} * rng.standard_normal({n})`")
+        return f"`rng = {mk}`, then {call}", "—"
+    if fam == "python_random":
+        pre = [f"`random.seed({seed})`"]
+        pre += [f"{words} × `random.getrandbits(32)`" if words > 1 else "`random.getrandbits(32)`"] if words else []
+        pre += ["`random.random()`"] if odd else []
+        call = {"uniform": f"{n} × `{a} + {b} * random.random()`",
+                "normalvariate": f"{n} × `random.normalvariate({a}, {b})`"}.get(dist, f"{n} × `random.gauss({a}, {b})`")
+        return ", then ".join(pre + [call]), "—"
+    if fam == "r_mt":
+        pre = [f"`set.seed({seed})`"] + (["`runif(1)`"] if odd else [])
+        call = (f"`runif({n}, {a}, {hi})`" if dist == "uniform" else f"`rnorm({n}, {a}, {b})`" if not neg
+                else f"`{a} + {b} * rnorm({n})`")
+        return "— (R's generator)", "R: " + ", then ".join(pre + [call])
+    return f"`{spec}`, seed {seed}, value = `{a} + {b} * draw`", "—"
 
 
 def section(kitdir, results):
     rows = []
     for line in (kitdir / "README.md").read_text().splitlines():
-        m = re.match(r"\| (F\d+B\d+) \| (.*) \| `([^`]+)`, (\d+) \| (\d+)-(\d+) \| `([^`]+)` \| (\d+) claimed[^|]*\|$", line)
+        m = re.match(r"\| (F\d+B\d+) \| (.*) \| `([^`]+)`, (\d+) \| (\d+)-(\d+) \| `?([^|`]*)`? \| (\d+) claimed[^|]*\|$", line)
         if not m:
             continue
         blk, where, spec, seed, lo, hi, mp, claimed = m.groups()
+        if not re.fullmatch(r"\S+ \+ \S+ \* \w+", mp.strip()):   # a block the kit cannot replay
+            rows.append(f"| {blk} | {where} | `{spec}`, seed {seed}: not replayed by the kit ({mp.strip()}) | — | "
+                        f"{lo}–{hi} | — of {claimed} |")
+            continue
         lo, hi = int(lo), int(hi)
         py, other = code(spec, int(seed), mp, hi + 1)
         rows.append(f"| {blk} | {where} | {py} | {other} | {lo}–{hi} | {results.get(blk, '?')} of {claimed} |")
     assert rows, kitdir
-    normal = any("np.random.normal" in r for r in rows)
+    normal = any("normal" in r for r in rows)
     lines = [
         START,
         "## Generator details",
