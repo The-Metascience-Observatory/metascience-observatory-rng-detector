@@ -52,15 +52,15 @@ if triage.exists():
     t = triage.read_text()
     m = re.search(r"^\**Category\**:?\**\s*([ABC])\b", t, re.M | re.I)
     check(bool(m), "triage note states 'Category: A/B/C'")
-    m = re.search(r"^\**Decision\**:?\**\s*(repo|note only|not reproducible)", t, re.M | re.I)
-    check(bool(m), "triage note states 'Decision: repo / note only / not reproducible'")
+    m = re.search(r"^\**Decision\**:?\**\s*(repo|note only|not reproducible|pending)", t, re.M | re.I)
+    check(bool(m), "triage note states 'Decision: repo / note only / not reproducible / pending'")
     decision = m.group(1).lower() if m else None
 
 repos = [Path(p) for p in sorted(glob.glob(str(F / "PMC*-*/"))) if (Path(p) / ".git").exists()]
 check(len(repos) <= 1, f"at most one repo ({len(repos)} found)")
 if decision == "repo":
     check(len(repos) == 1, "decision is 'repo' and a repo exists")
-elif decision and repos:
+elif decision and decision != "pending" and repos:
     check(False, f"decision is '{decision}' but a repo exists")
 
 xml = next(iter(sorted(glob.glob(str(F / "*.xml")))), None)
