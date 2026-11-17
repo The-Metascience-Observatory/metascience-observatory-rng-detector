@@ -78,7 +78,6 @@ def hit_cells(hit: dict, cells: list[list[str]], header_rows: int) -> list[list[
     Column hits carry the 1-based grid rows of their sequence (`context.rows`); row hits are the
     numeric cells of one grid row in column order, as `grid_sequences` builds them."""
     ctx = hit["context"]
-    part = ctx.get("part") or "value"
     if hit["axis"] == "column" and ctx.get("rows"):
         j = ctx["col"] - 1
         seq_cells = [(r - 1, j) for r in ctx["rows"]]

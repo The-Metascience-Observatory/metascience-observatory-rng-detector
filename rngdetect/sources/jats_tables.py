@@ -5,7 +5,7 @@ shard of thousands of articles without writing anything to disk. Handles XHTML t
 (`tr`/`td`/`th` with `colspan`/`rowspan`) and OASIS/CALS tables (`row`/`entry`).
 
 Cells are read for their leading number: `12.3 ± 4.5`, `0.85 (0.80–0.90)`, `23 (45%)`,
-`−1.2`, `1,234.5`. When most numeric cells of a column also carry a second number (after `±`
+`−1.2`, `1,234.5`, `1.5e-3`, `3.4 × 10^-5`, `0,85` (decimal comma). When most numeric cells of a column also carry a second number (after `±`
 or `(`), that second number becomes its own sequence (SDs, lower CIs, percentages). Censored
 values (`<0.001`, `>100`) and ranges written as the first token are not numbers.
 """
@@ -24,7 +24,17 @@ from .model import Provenance, Sequence
 WIDE_MIN_COLS = 8
 SUPPLEMENT_EXTS = (".xlsx", ".xlsm", ".xls", ".csv", ".tsv", ".txt")
 _MINUS = "−‒–—﹣－"
-_NUM = r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|[-+]?\.\d+"
+# A comma is a decimal comma only where it cannot be a thousands separator: `0,85`, `12,5`, `1,2345`.
+# `1,234` stays one thousand two hundred and thirty-four.
+_DEC_COMMA = r"(?:0,\d+|\d+,\d{1,2}(?!\d)|\d+,\d{4,})"
+_EXP = r"(?:[eE][-+]?\d{1,3}(?!\d))?"
+_NUM = rf"[-+]?(?:{_DEC_COMMA}|(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?){_EXP}|[-+]?\.\d+{_EXP}"
+_DEC_COMMA_TOK = re.compile(rf"[-+]?{_DEC_COMMA}")
+# `3.4 × 10^-5` / `3.4 x 10-5` after the leading number: a power of ten (a caret or a sign is required,
+# so `2 x 10 mm` and `2 x 100` are not read as one)
+_POW10 = re.compile(r"^\s*[×x*·]\s*10\s*(?:\^\s*([-+]?\d{1,3})|([-+]\d{1,3}))(?!\d)")
+# no-break, thin and narrow no-break spaces between digit groups: `1 234.5`
+_GROUP_SPACE = re.compile("(?<=\\d)[\u00a0\u2009\u202f](?=\\d{3}(?!\\d))")
 _LEAD = re.compile(rf"^\s*({_NUM})(?![\d.,]*\s*[-–]\s*\d)")      # not a range "12-15" as the first token
 _SECOND = re.compile(rf"(?:±|\+/-|\+-|\()\s*({_NUM})")
 _CENSORED = re.compile(r"^\s*[<>≤≥≈~]")
@@ -64,21 +74,46 @@ def _text(el) -> str:
     return " ".join(fix_text("".join(el.itertext())).split())
 
 
+def _iter_cell_text(el):
+    if el.text:
+        yield el.text
+    for c in el:
+        if isinstance(c.tag, str):
+            # a superscript that starts with a digit or sign is a footnote mark or an exponent; without a
+            # separator `12.3<sup>1</sup>` would read as 12.31
+            if _ln(c.tag) == "sup" and re.match(r"\s*[-+−\d]", "".join(c.itertext())):
+                yield "^"
+            yield from _iter_cell_text(c)
+        if c.tail:
+            yield c.tail
+
+
+def _cell_text(el) -> str:
+    """Text of a table cell; numeric superscripts are set off with `^`."""
+    return " ".join(fix_text("".join(_iter_cell_text(el))).split())
+
+
 def _norm(s: str) -> str:
     for ch in _MINUS:
         s = s.replace(ch, "-")
     return s.replace(" ", " ").replace(" ", " ")
 
 
-def _to_float(tok: str) -> tuple[float, int]:
-    tok = tok.replace(",", "")
-    dec = len(tok.split(".", 1)[1]) if "." in tok else 0
-    return float(tok), dec
+def _to_float(tok: str, exp10: int = 0) -> tuple[float, int]:
+    """Value and printed decimals of a number token. With an exponent (in the token or `exp10`) the
+    decimals are those of the value itself: `1.5e-3` has 4."""
+    mant, _, e = tok.replace("E", "e").partition("e")
+    exp = (int(e) if e else 0) + exp10
+    mant = mant.replace(",", ".") if _DEC_COMMA_TOK.fullmatch(mant) else mant.replace(",", "")
+    dec = len(mant.split(".", 1)[1]) if "." in mant else 0
+    if exp:
+        return float(f"{mant}e{exp}"), max(dec - exp, 0)
+    return float(mant), dec
 
 
 def parse_cell(raw: str) -> tuple[float, int, float, int]:
     """(value, decimals, second value, second decimals); NaN where absent."""
-    s = _norm(fix_text(raw)).strip()
+    s = _norm(_GROUP_SPACE.sub("", fix_text(raw))).strip()
     if not s or _CENSORED.match(s):
         return np.nan, 0, np.nan, 0
     m = _LEAD.match(s)
@@ -88,7 +123,12 @@ def parse_cell(raw: str) -> tuple[float, int, float, int]:
     # the leading number must be the cell's main content, not the start of free text ("3 patients ...")
     if re.match(r"\s*[A-Za-z]{3,}", rest) and not re.match(r"\s*\(", rest):
         return np.nan, 0, np.nan, 0
-    v, d = _to_float(m.group(1))
+    mp = _POW10.match(rest)
+    if mp and "e" not in m.group(1).lower():
+        v, d = _to_float(m.group(1), int(mp.group(1) or mp.group(2)))
+        rest = rest[mp.end():]
+    else:
+        v, d = _to_float(m.group(1))
     m2 = _SECOND.search(rest)
     if m2:
         v2, d2 = _to_float(m2.group(1))
@@ -141,7 +181,7 @@ def _grid(table) -> tuple[list[list[str]], int]:
             if _ln(c.tag) not in ("td", "th", "entry"):
                 continue
             fill()
-            txt = _text(c)
+            txt = _cell_text(c)
             try:
                 cs = max(1, min(int(c.get("colspan", 1)), 200))
             except ValueError:

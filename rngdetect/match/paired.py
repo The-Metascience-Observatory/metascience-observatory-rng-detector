@@ -16,7 +16,7 @@ Search. For each candidate (stream, offset s, n, layout, signs) the affine maps 
 from the observed and window means and SDs, and the share of predicted points falling inside
 a dilated occupancy grid of the observed points is scored. Dense on the GPU (unfolded windows,
 one gather per candidate point), numpy on the CPU. Offsets are limited to the first
-``max_offset`` draws (default 2,048; whole streams with --deep).
+``max_offset`` draws (default 2,048; `screen` passes 256 on the CPU).
 
 Verification. Top candidates are refined in float64: mutual-nearest assignment of predicted to
 observed points within a shrinking radius, then least squares per axis, three rounds. A point
@@ -109,6 +109,8 @@ def _grid(X: np.ndarray, Y: np.ndarray):
 # ---------------------------------------------------------------- coarse scan
 def _block_stats(st: np.ndarray, n: int):
     """Mean and SD of every length-n window (rows: streams), from prefix sums."""
+    if np.isnan(st).any():         # a NaN draw would spread to every later window of its stream
+        st = np.nan_to_num(st)
     c1 = np.concatenate([np.zeros((st.shape[0], 1)), np.cumsum(st, 1)], 1)
     c2 = np.concatenate([np.zeros((st.shape[0], 1)), np.cumsum(st * st, 1)], 1)
     m = (c1[:, n:] - c1[:, :-n]) / n
@@ -140,7 +142,6 @@ def _block_moments(M1, S1, M2e, S2e, M2o, S2o, span: int, n: int, layout: str):
 
 def _strided_stats(st, n: int, parity: int):
     """Mean/SD of n draws taken every other position starting at offset s + parity, for all s."""
-    out_m, out_s = [], []
     L = st.shape[1]
     m = np.full((st.shape[0], L), np.nan)
     sd = np.full((st.shape[0], L), np.nan)
@@ -344,6 +345,8 @@ def match_paired(X: np.ndarray, Y: np.ndarray, precision: float, index: StreamIn
     if len(X) < MIN_POINTS or np.ptp(X) <= 0 or np.ptp(Y) <= 0:
         return []
     ids = np.arange(index.n_streams) if stream_ids is None else np.asarray(stream_ids)
+    if len(ids) == 0:              # e.g. a decoy index holds none of the shortlist seeds
+        return []
     L = index.raw_length
     S = L if max_offset is None else min(max_offset, L)
     ns = list(n_range(len(X)))

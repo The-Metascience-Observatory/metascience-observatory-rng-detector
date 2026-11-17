@@ -53,6 +53,11 @@ GPU_FAULT_EXIT = 75
 GPU_FAULT_LIMIT = 2
 
 
+class WorkerLost(RuntimeError):
+    """A pool worker died while holding a unit. The run stops instead of waiting for a result that
+    will never come; finished units are kept."""
+
+
 class GpuFault(RuntimeError):
     pass
 
@@ -138,7 +143,7 @@ def _hit_record(hit, seq, shard: str) -> dict:
     d["context"] = {"pmcid": ex.get("pmcid"), "shard": shard, "table_id": ex.get("table_id"),
                     "table_label": ex.get("table_label"), "caption": ex.get("caption"),
                     "col": ex.get("col"), "row": ex.get("row"), "part": ex.get("part"), "rows": ex.get("rows")}
-    for k in ("file", "sheet", "cells", "paper"):   # spreadsheets (corpus/pmc_sheets.py), file sets (corpus/fileset.py)
+    for k in ("file", "sheet", "cells", "paper", "pdf_md5", "artefact"):   # sheets, file sets, PDFs (corpus/pmc_pdfs.py)
         if ex.get(k) is not None:
             d["context"][k] = ex[k]
     return d
@@ -238,10 +243,12 @@ def verify_shard(task: tuple) -> dict:
     seeds_by_article: dict[int, set] = {}
     matched: set[int] = set()
     n_err = 0
+    first_err = None
     for i, (art, values, prec, prov, _, _) in enumerate(seqs):
         p = dict(prov)
-        p["bbox"] = None
-        s = Sequence(np.asarray(values), True, Provenance(**p), prec, "data")
+        p["bbox"] = tuple(p["bbox"]) if p.get("bbox") else None     # PDF figures: the family's extent on the page
+        role = (p.get("extra") or {}).get("role_hint") or "data"     # e.g. 'jitter' from pdf_vector (tier 3)
+        s = Sequence(np.asarray(values), True, Provenance(**p), prec, role)
         by_article.setdefault(art, []).append((i, s))
         try:
             search = search_bits(NS, L, len(values))
@@ -254,8 +261,10 @@ def verify_shard(task: tuple) -> dict:
                 hits.append(_hit_record(hit_from_block(s, b, index), s, shard))
                 seeds_by_article.setdefault(art, set()).add(index.seed(b.stream_id))
                 matched.add(i)
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
             n_err += 1
+            if first_err is None:                      # kept in the unit's stats, so a failure is not just a count
+                first_err = f"{type(e).__name__}: {e} ({p.get('file')}, {p.get('family')})"[:400]
     # Other columns of a matched article: that seed's streams in full. Every column already had the
     # fingerprint lookup and the coarse scan, so this is an add-on, and it is CPU work per column x stream:
     # an article with tens of thousands of spreadsheet columns took hours and >15 GB in one worker. So
@@ -274,7 +283,7 @@ def verify_shard(task: tuple) -> dict:
                 matched.add(i)
     return {"shard": shard, "hits": hits, "verify_seconds": round(time.time() - t0, 2), "verify_errors": n_err,
             "fp_candidates": int(sum(len(c) for c in fp_c)), "corr_candidates": int(sum(len(c) for c in corr_c)),
-            "other_columns_skipped": n_other_skipped}
+            "other_columns_skipped": n_other_skipped, "verify_error_first": first_err}
 
 
 def list_shards(corpus: Path, only: list[str] | None = None) -> list[Path]:
@@ -311,9 +320,11 @@ def mem_available_gb() -> float:
 
 def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: str, run_info: dict,
               jobs: int | None = None, index_dir: Path | None = None, margin: float = CORPUS_MARGIN,
-              gpu: bool = True, nice: int = 10, log=print) -> dict:
+              gpu: bool = True, nice: int = 10, log=print, on_unit_done=None) -> dict:
     """The three-stage pipeline over named work units. `parse_fn(task)` runs in a CPU worker and returns
-    {'shard', 'stats', 'seqs'} like `parse_shard`; results go to <out>/<subdir>/<unit>.jsonl|.stats.json|.done."""
+    {'shard', 'stats', 'seqs'} like `parse_shard`; results go to <out>/<subdir>/<unit>.jsonl|.stats.json|.done.
+    `on_unit_done(shard, stats, hits)` runs in the main process after a unit's hits are written and
+    before its .done file (corpus/pmc_pdfs.py keeps the PDFs of hits and clears its spool there)."""
     from ..index.lookup import StreamIndex
     from ..match import evidence
     from ..provenance import now_iso, stamp
@@ -321,7 +332,7 @@ def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: s
     tdir = out_dir / subdir
     tdir.mkdir(parents=True, exist_ok=True)
     jobs = jobs or max(1, (os.cpu_count() or 4) // 2 - 2)
-    paths = units
+    paths = units                  # every unit; todo_paths are those without a .done file
     todo_paths = [u for u in units if not (tdir / (u[0] + ".done")).exists()]
     index = StreamIndex(index_dir)
     evidence.set_margin(margin)
@@ -353,6 +364,11 @@ def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: s
     t0 = time.time()
     ctx = mp.get_context("spawn")
     with ctx.Pool(jobs, initializer=_init, initargs=(str(index.path), margin, nice)) as pool:
+        # A worker killed from outside (earlyoom, the OOM killer) is replaced by the pool, but the unit
+        # it held never reports back and the loop below would wait for it for ever. The workers are
+        # never replaced otherwise, so a changed set of pids means a unit was lost.
+        worker_pids = {w.pid for w in pool._pool}
+        last_check = time.time()
         it = iter(todo_paths)
         parsing: list = []
         verifying: dict = {}          # shard -> (async result, stats, gpu seconds)
@@ -420,6 +436,9 @@ def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: s
                 hits = v["hits"]
                 st.update({k: v[k] for k in ("verify_seconds", "verify_errors", "fp_candidates", "corr_candidates",
                                              "other_columns_skipped")})
+                if v.get("verify_error_first"):
+                    st["verify_error_first"] = v["verify_error_first"]
+                    log(f"  {shard}: {v['verify_errors']} sequence(s) failed in verification, first: {v['verify_error_first']}")
                 st["gpu_seconds"] = gs
                 st["hits"] = len(hits)
                 with open(tdir / f"{shard}.jsonl.tmp", "w") as f:
@@ -427,6 +446,8 @@ def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: s
                         f.write(json.dumps(h) + "\n")
                 os.replace(tdir / f"{shard}.jsonl.tmp", tdir / f"{shard}.jsonl")
                 (tdir / f"{shard}.stats.json").write_text(json.dumps(st, indent=1))
+                if on_unit_done is not None:
+                    on_unit_done(shard, st, hits)
                 if "error" not in st:
                     (tdir / f"{shard}.done").write_text(now_iso())
                 totals["shards"] += 1
@@ -444,6 +465,11 @@ def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: s
             top_up()
             if not progressed:
                 time.sleep(0.05)
+                if time.time() - last_check > 2:
+                    last_check = time.time()
+                    if not worker_pids <= {w.pid for w in pool._pool}:
+                        raise WorkerLost(f"a worker process was killed (out of memory?) after {totals['shards']} units; "
+                                         "its unit has no .done file, so a rerun resumes it")
     totals["seconds"] = round(time.time() - t0, 1)
     if gpu_dead:
         raise GpuFault(f"CUDA context lost on unit {gpu_dead[0]} after {totals['shards']} units; rerun to resume")

@@ -93,7 +93,8 @@ def test_size_cap(files, monkeypatch):
     monkeypatch.setattr(archive, "MAX_MEMBER_BYTES", 100)
     archive.SKIPPED.clear()
     assert registry.extract(files["zip"]) == []
-    assert {why for _, why in archive.SKIPPED} == {"too large"}
+    # notes.docx (8 bytes, not a real Word file) is under the cap and is reported as unreadable
+    assert {why for _, why in archive.SKIPPED} == {"too large", "reader failed: PackageNotFoundError"}
 
 
 def test_lying_header_size_is_caught(tmp_path):

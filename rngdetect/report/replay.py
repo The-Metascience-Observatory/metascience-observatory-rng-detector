@@ -1,4 +1,9 @@
-"""Turn hits into a reproduction script and a point-by-point table, PubPeer style."""
+"""Turn hits into an outline of the generating calls and a point-by-point table, PubPeer style.
+
+`replay_script` is an outline for a reader: one call per matched block, parameters to 6 significant
+digits, with comments for what a single call cannot show (draws consumed before the block, a
+negative scale). The runnable code that regenerates the values exactly is the replay kit
+(`replay_kit.py`)."""
 
 from __future__ import annotations
 
@@ -33,6 +38,7 @@ _CALL = {
     ("numpy_mt19937", "normal"): "rng.normal({loc}, {scale}, {n})",
     ("numpy_mt19937", "uniform"): "rng.uniform({lo}, {hi}, {n})",
     ("python_random", "normal"): "[random.gauss({loc}, {scale}) for _ in range({n})]",
+    ("python_random", "normalvariate"): "[random.normalvariate({loc}, {scale}) for _ in range({n})]",
     ("python_random", "uniform"): "[random.uniform({lo}, {hi}) for _ in range({n})]",
     ("r_mt", "normal"): "rnorm({n}, {loc}, {scale})",
     ("r_mt", "uniform"): "runif({n}, {lo}, {hi})",
@@ -45,7 +51,8 @@ _CALL = {
     ("stata_mt64", "uniform"): "generate x = runiform({lo}, {hi})  // {n} obs",
     ("stata_kiss32", "normal"): "generate x = rnormal({loc}, {scale})  // {n} obs",
     ("stata_kiss32", "invnormal"): "generate x = {loc} + {scale}*invnorm(uniform())  // {n} obs",
-    ("stata_kiss32", "uniform"): "generate x = {lo} + ({hi}-{lo})*uniform()  // {n} obs",    ("vba_randomize", "uniform"): "For i = 1 To {n}: x = {lo} + ({hi} - {lo}) * Rnd: Next",
+    ("stata_kiss32", "uniform"): "generate x = {lo} + ({hi}-{lo})*uniform()  // {n} obs",
+    ("vba_randomize", "uniform"): "For i = 1 To {n}: x = {lo} + ({hi} - {lo}) * Rnd: Next",
     ("vba_randomize", "invnormal"): "For i = 1 To {n}: x = {loc} + {scale} * WorksheetFunction.Norm_S_Inv(Rnd): Next",
     ("vba_randomize", "normal"): "For i = 1 To {n}: x = {loc} + {scale} * WorksheetFunction.Norm_S_Inv(Rnd): Next",
     ("vba_randomize_fresh", "uniform"): "For i = 1 To {n}: x = {lo} + ({hi} - {lo}) * Rnd: Next",
@@ -82,7 +89,7 @@ def replay_script(hits: list[dict]) -> str:
         hs = sorted(hs, key=lambda h: (h["offset"]))
         out.append(f"# ---- {gen}, seed {seed}: {len(hs)} matched block(s) ----")
         out.append(_PRELUDE[gen].format(seed=seed))
-        pos = None
+        pos = 0
         for h in hs:
             spec = SPEC_BY_NAME[h["generator"]]
             units = "data units" if h["loc"] is not None else "source coordinate units"
@@ -122,12 +129,20 @@ def replay_script(hits: list[dict]) -> str:
             else:
                 lo, hi = sorted((loc, loc + slope))
                 call = _CALL[(gen, "uniform")].format(lo=_fmt(lo), hi=_fmt(hi), n=h["n"])
-            if slope < 0:
-                call += "  # axis runs opposite to the draws (e.g. PDF y grows downward)"
+            if slope < 0 and h.get("kind") not in ("paired", "trend"):
+                call += ("  # negative scale (e.g. PDF y grows downward): the matched values are "
+                         f"{_fmt(loc)} - {_fmt(abs(slope))} * (standard draws), the mirror image of this call")
+            before = []
+            if spec.alignment == "odd":
+                before.append("one uniform draw")
+            if spec.word_shift:
+                before.append("an odd number of 32-bit draws (shuffle/randint/choice)")
             where = f"{h['locator']} {h['family']} axis {h['axis']} [{h['scope']}] obs[{h['obs_start']}:{h['obs_end']}]"
             gap = ""
-            if pos is not None and h["offset"] > pos:
-                gap = f"  # {h['offset'] - pos} draw(s) of this stream consumed in between"
+            if h["offset"] > pos:
+                gap = f"  # {h['offset'] - pos} draw(s) of this stream consumed " + ("in between" if pos else "before this block")
+            if before:
+                gap += f"  # stream {h['generator']}: after seeding, {' and '.join(before)} come first"
             out.append(f"# stream position {h['offset']}: {where} ({units}; tier {h['tier']}, "
                        f"n={h['n']}, max|resid|={h['max_abs_resid']:.2e}){gap}")
             out.append(call)

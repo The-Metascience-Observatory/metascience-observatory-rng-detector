@@ -1,13 +1,13 @@
 """Fused Triton kernel for the coarse correlation scan at corpus scale.
 
 The scan correlates the leading m <= 64 values of each query sequence with every window of every
-indexed stream (26k streams x 16k offsets = 4e8 windows per query). Done with dense matrix
-products it is memory bound: each query produces 4e8 correlations that are written out, then
+indexed stream (32k streams x 16k offsets = 5e8 windows per query). Done with dense matrix
+products it is memory bound: each query produces 5e8 correlations that are written out, then
 thresholded. This kernel computes the three window sums (dot with the centred query, sum and sum
 of squares under the query's point mask) as tensor-core products on tiles, forms r in registers
 and writes out only windows with r >= the query's threshold.
 
-Inputs are fp16 (streams resident on the device, ~850 MB for the full index); products
+Inputs are fp16 (streams resident on the device, about 1 GB for the 32,038-stream main index); products
 accumulate in fp32. That only ranks windows: every candidate is verified exactly in float64 on the
 CPU (`ordered.verify_candidate`), as in the unfused path.
 
@@ -167,7 +167,7 @@ class FusedCorrelation:
             ML[k] = m
             RM[k] = rmin
         self.dropped = getattr(self, "dropped", 0)
-        for attempt in range(3):
+        for attempt in range(8):       # each pass after the first drops more queries, so the buffer soon fits
             dYC = t.from_numpy(YC).to(self.dev)
             dW = t.from_numpy(Wm).to(self.dev)
             dNW = t.from_numpy(NW).to(self.dev)

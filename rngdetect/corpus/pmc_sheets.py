@@ -39,6 +39,13 @@ UNIT_ARTICLES = 4          # articles per screening unit (bounds the runner's me
 # What is skipped is counted in the unit's stats (rows_skipped, seqs_skipped_budget).
 ROW_SEQS_PER_FILE = config.ROW_SEQS_PER_FILE
 UNIT_SEQS_MAX = 40_000
+# Values kept per unit, and per sequence. A unit's parsed sequences (values plus fingerprint keys,
+# about 30 bytes per value) are pickled to the main process and on to a verify worker; units of
+# tens of thousands of long columns made multi-GB transfers that pushed the run over its memory
+# limit and stalled it (2026-11-12). A generated column matches from its first values, so a long
+# column is cut to its first SEQ_MAX_VALUES. Both are counted in the unit's stats.
+UNIT_VALUES_MAX = 4_000_000
+SEQ_MAX_VALUES = 20_000
 
 
 def extract_isolated(path: Path, max_rows: int, timeout: int, extract_fn=None):
@@ -54,6 +61,26 @@ def extract_isolated(path: Path, max_rows: int, timeout: int, extract_fn=None):
     return seqs, err
 
 
+CHILD_EXTRA_GB = float(os.environ.get("RNGDETECT_CHILD_MEM_GB", "3"))   # per-file parse memory above the fork's
+
+
+def _limit_child_memory() -> None:
+    """Cap one file's parse at CHILD_EXTRA_GB of new heap (RLIMIT_DATA, which counts private anonymous
+    memory on Linux >= 4.7): a pathological file then fails alone with MemoryError ('file_error') instead of
+    pushing its run past the unit's MemoryMax, where the kernel kills the whole run (seen 2026-11-17: one
+    PDF's parse grew to 7 GB)."""
+    if CHILD_EXTRA_GB <= 0:
+        return
+    try:
+        import resource
+        with open("/proc/self/status") as f:
+            vm_data = next(int(l.split()[1]) * 1024 for l in f if l.startswith("VmData:"))
+        lim = vm_data + int(CHILD_EXTRA_GB * 2**30)
+        resource.setrlimit(resource.RLIMIT_DATA, (lim, lim))
+    except Exception:  # noqa: BLE001  never let the guard itself stop a parse
+        pass
+
+
 def _extract_child(path: Path, max_rows: int, timeout: int, engine: str | None, extract_fn=None):
     import pickle
     import select
@@ -61,6 +88,17 @@ def _extract_child(path: Path, max_rows: int, timeout: int, engine: str | None, 
     pid = os.fork()
     if pid == 0:                                       # child
         os.close(r)
+        # A parser crash must end this child at once. Handlers inherited from the parent (faulthandler,
+        # native libraries) can block on a lock some other thread held at the fork, and the crash would
+        # then be reported as a timeout, without the calamine retry.
+        try:
+            import faulthandler
+            faulthandler.disable()
+            for sig in (signal.SIGSEGV, signal.SIGBUS, signal.SIGFPE, signal.SIGILL, signal.SIGABRT):
+                signal.signal(sig, signal.SIG_DFL)
+        except Exception:  # noqa: BLE001
+            pass
+        _limit_child_memory()
         try:
             if extract_fn is not None:
                 payload = ("ok", extract_fn(path, max_rows, engine))
@@ -135,7 +173,9 @@ def list_units(mirror: Path, pmcids: set[str] | None = None) -> list[tuple[Path,
             if "." in p:
                 arts = [sd / p] if (sd / p).is_dir() else []
             else:
-                arts = sorted(a for a in sd.glob(f"{pid}.*") if a.is_dir())[-1:]
+                # the latest version, by number (as text, ".10" would sort before ".9")
+                arts = sorted((a for a in sd.glob(f"{pid}.*") if a.is_dir()),
+                              key=lambda a: (int(v) if (v := a.name.rsplit(".", 1)[-1]).isdigit() else -1, a.name))[-1:]
             if arts:
                 shards.setdefault(sd, []).extend(arts)
         return [(sd, sorted(set(a))) for sd, a in sorted(shards.items())]
@@ -163,6 +203,7 @@ def parse_sheet_shard(task: tuple) -> dict:
           "eligible": 0, "coarse": 0, "file_errors": 0, "file_timeouts": 0, "file_crashes": 0, "files_over_cap": 0,
           "by_ext": {}, "len_hist": {}, "eligible_len_hist": {}, "errors": []}
     seqs: list[tuple] = []
+    n_values = 0
     try:
         for k, ad in enumerate(article_dirs):
             ad = Path(ad)
@@ -196,6 +237,12 @@ def parse_sheet_shard(task: tuple) -> dict:
                     if len(seqs) >= UNIT_SEQS_MAX:
                         st["seqs_skipped_budget"] = st.get("seqs_skipped_budget", 0) + 1
                         continue
+                    if len(s.values) > SEQ_MAX_VALUES:
+                        s.values = s.values[:SEQ_MAX_VALUES]
+                        st["seqs_truncated"] = st.get("seqs_truncated", 0) + 1
+                    if n_values + len(s.values) > UNIT_VALUES_MAX:
+                        st["values_skipped_budget"] = st.get("values_skipped_budget", 0) + len(s.values)
+                        continue
                     b = str(min(len(s) // 10 * 10, 100))
                     st["len_hist"][b] = st["len_hist"].get(b, 0) + 1
                     if max_excess_bits(s.values, s.precision, index.n_streams, index.raw_length) < evidence.MARGIN_BITS:
@@ -209,6 +256,7 @@ def parse_sheet_shard(task: tuple) -> dict:
                     ex.update({"pmcid": pmcid_ver.split(".")[0], "pmcid_ver": pmcid_ver, "file": f.name,
                                "sheet": (prov.get("locator") or "").removeprefix("sheet ") or None})
                     prov["extra"] = ex
+                    n_values += len(s.values)
                     seqs.append((k, s.values, s.precision, prov, fp_prepare(s.values, s.precision),
                                  FusedCorrelation.prepare(s.values, s.precision, clip_mask) if coarse else None))
     except Exception as e:  # noqa: BLE001

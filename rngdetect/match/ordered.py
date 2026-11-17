@@ -3,6 +3,7 @@ plus two exhaustive scans used when fingerprints cannot be used or a seed is alr
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -230,6 +231,12 @@ def scan_correlation(seq: Sequence, index: StreamIndex, stream_ids: np.ndarray, 
     if K <= 0:
         return []
     search = search_bits(len(stream_ids), L, 1)
+    # No block of this sequence can carry more evidence than a perfect fit of every point with the
+    # largest spread a subset can have (sd <= range / 2). If that cannot beat the search, skip the scan.
+    half = float(np.ptp(values)) / 2
+    p_min = min(1.0, 2.0 * tolerance(seq.precision, 2 * half) / (half * math.sqrt(2 * math.pi)))
+    if p_min > 0 and (len(values) - 2) * -math.log2(p_min) - search < evidence.MARGIN_BITS:
+        return []
     nw = w.sum()
     cand: list[tuple[float, int, int]] = []
     if backend is not None:
@@ -239,15 +246,27 @@ def scan_correlation(seq: Sequence, index: StreamIndex, stream_ids: np.ndarray, 
         cid = np.asarray(stream_ids[c0:c0 + chunk])
         S = np.asarray(index.streams[cid])
         dots = np.zeros((len(cid), K))
-        s1 = np.zeros((len(cid), K))
-        s2 = np.zeros((len(cid), K))
-        for j in range(m):
-            if w[j] == 0:
-                continue
-            col = S[:, j:j + K]
-            dots += yc[j] * col
-            s1 += col
-            s2 += col * col
+        if w.all():
+            # window sums from prefix sums; only the dot product needs the loop. NaN draws count as 0
+            # here so they do not spread down the stream; `dots` is still NaN for the windows that
+            # hold one, so those windows are never candidates.
+            Z = np.nan_to_num(S)
+            c1 = np.concatenate([np.zeros((len(cid), 1)), np.cumsum(Z, axis=1)], axis=1)
+            c2 = np.concatenate([np.zeros((len(cid), 1)), np.cumsum(Z * Z, axis=1)], axis=1)
+            s1 = c1[:, m:m + K] - c1[:, :K]
+            s2 = c2[:, m:m + K] - c2[:, :K]
+            for j in range(m):
+                dots += yc[j] * S[:, j:j + K]
+        else:
+            s1 = np.zeros((len(cid), K))
+            s2 = np.zeros((len(cid), K))
+            for j in range(m):
+                if w[j] == 0:
+                    continue
+                col = S[:, j:j + K]
+                dots += yc[j] * col
+                s1 += col
+                s2 += col * col
         vx = s2 - s1 * s1 / nw
         with np.errstate(divide="ignore", invalid="ignore"):
             r = np.abs(dots) / np.sqrt(vx * vy)

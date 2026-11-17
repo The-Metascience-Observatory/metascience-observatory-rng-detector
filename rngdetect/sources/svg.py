@@ -6,7 +6,6 @@ import math
 import re
 from pathlib import Path
 
-import numpy as np
 from lxml import etree
 
 from .. import config
@@ -27,12 +26,20 @@ def _mat_mul(A, B):
             a * e2 + c * f2 + e, b * e2 + d * f2 + f)
 
 
+def _length(s: str | None) -> float:
+    """Leading number of an attribute such as `3.7px`; 0 when absent or not a number."""
+    m = _num.match((s or "").strip())
+    return float(m.group(0)) if m else 0.0
+
+
 def parse_transform(s: str | None):
     M = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
     if not s:
         return M
     for name, args in re.findall(r"(\w+)\s*\(([^)]*)\)", s):
         v = [float(x) for x in _num.findall(args)]
+        if not v:                                  # `translate()`: nothing to apply
+            continue
         if name == "matrix" and len(v) == 6:
             T = tuple(v)
         elif name == "translate":
@@ -131,7 +138,6 @@ def extract(path: str | Path) -> list[Sequence]:
     families: dict[tuple, Family] = {}
     order = 0
     # cumulative transforms by walking the tree
-    stack = [(root, parse_transform(root.get("transform")))]
     ctm_of = {root: parse_transform(root.get("transform"))}
     for el in root.iter():
         if not isinstance(el.tag, str):
@@ -151,8 +157,8 @@ def extract(path: str | Path) -> list[Sequence]:
                 bx0, by0, bx1, by1 = defs[href]
                 w, h = bx1 - bx0, by1 - by0
                 if 0 < w <= MAX_MARKER and 0 < h <= MAX_MARKER and 0.5 <= w / h <= 2.0:
-                    x = float(el.get("x", 0)) + (bx0 + bx1) / 2
-                    y = float(el.get("y", 0)) + (by0 + by1) / 2
+                    x = _length(el.get("x")) + (bx0 + bx1) / 2
+                    y = _length(el.get("y")) + (by0 + by1) / 2
                     centre = _apply(M, x, y)
                     sig = ("use", href, round(w, 1), round(h, 1))
                     grp = (el.get("style", "")[:60], el.get("fill"))

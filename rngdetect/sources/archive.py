@@ -96,13 +96,19 @@ def _limited_copy(src, dst: Path, limit: int) -> int:
 
 
 def _run_tool_copy(cmd: list[str], dst: Path, limit: int) -> int:
+    import threading
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    # the copy below blocks on the tool's output, so a stalled unrar/7z is killed by a timer
+    killer = threading.Timer(TOOL_TIMEOUT_S, proc.kill)
+    killer.daemon = True
+    killer.start()
     try:
         n = _limited_copy(proc.stdout, dst, limit)
         if proc.wait(timeout=TOOL_TIMEOUT_S) != 0:
             raise OSError(f"{cmd[0]} exit {proc.returncode}")
         return n
     finally:
+        killer.cancel()
         if proc.poll() is None:
             proc.kill()
             proc.wait()
@@ -294,7 +300,7 @@ def extract(path: str | Path, _depth: int = 0, _name: str | None = None) -> list
                 continue
             n_read += 1
             try:
-                seqs = extract(tmp, _depth + 1, _norm(m.name).name) if nested else registry.extract(tmp)
+                seqs = extract(tmp, _depth + 1, _norm(m.name).name) if nested else registry.extract(tmp, raise_errors=True)
             except Exception as e:  # noqa: BLE001
                 SKIPPED.append((ref, f"reader failed: {type(e).__name__}"))
                 seqs = []

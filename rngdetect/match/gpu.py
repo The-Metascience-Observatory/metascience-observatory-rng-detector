@@ -7,8 +7,9 @@ through which candidates get proposed.
 
 Streams are kept resident on the device in float32 (moments and correlations are only used to
 pre-screen, where float32 storage is ample); sums are accumulated in float64 chunk by chunk.
-Memory: the shortlist is ~40 MB per process; `--deep` keeps the whole index resident
-(~1.4 GB per process) plus ~1 GB of working space per chunk, so use fewer workers with it.
+Memory: the shortlist is ~40 MB per process. The trend pass and `--deep` keep every stream
+resident (about 2 GB per process with the main index) plus ~1 GB of working space per chunk, so
+use few workers. Up to four stream sets are cached, least recently used dropped first.
 """
 
 from __future__ import annotations
@@ -46,10 +47,15 @@ class GpuBackend:
     def _chunks(self, ids: np.ndarray, L: int) -> list:
         ids = np.asarray(ids, dtype=np.int64)
         key = (ids.tobytes(), int(L))
-        r = self._resident.get(key)
+        r = self._resident.pop(key, None)
+        if r is not None:
+            self._resident[key] = r                      # most recently used last
         if r is None:
-            if len(self._resident) >= 3:
-                self._resident.clear()
+            # Four sets are in use per file (shortlist at two lengths, the file type's native streams,
+            # every stream). Only the least recently used set is dropped, so the 2 GB all-streams copy
+            # is not uploaded again for every file.
+            while len(self._resident) >= 4:
+                self._resident.pop(next(iter(self._resident)))
                 self.t.cuda.empty_cache()
             r = []
             for c0 in range(0, len(ids), self.chunk):
@@ -220,6 +226,7 @@ class GpuBackend:
                     s2.clamp_(min=1e-3).rsqrt_()
                     rho = A[:, :, 0].abs_().mul_(s2)                              # (c*Lout, B)
                     del A, s2, proj
+                    rho.nan_to_num_(nan=-1.0)       # a NaN draw (VBA invnormal at Rnd = 0) must not take the top-k slots
                     kk = min(k, rho.shape[0])
                     v, pos = t.topk(rho.T, kk, dim=1)                         # (B, kk)
                     g = cid_t[s0:s0 + c][pos // Lout] * L + pos % Lout

@@ -19,13 +19,17 @@ dependencies = [
     "lxml>=4.9",
     "opencv-python-headless>=4.8",
     "pyreadr>=0.5",                # .rds / .RData / .rda, parsed without running R
-    "pyreadstat>=1.2",             # SPSS .sav / .zsav
+    "pyreadstat>=1.2",             # SPSS .sav / .zsav / .por, Stata .dta, SAS
+    "python-docx>=1.0",            # Word tables
+    "h5py>=3.8",                   # MATLAB v7.3 .mat files
+    "pillow>=9",                   # image size before decoding; GIF
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=7", "matplotlib>=3.7"]
 ocr = ["pytesseract>=0.3"]      # plus the tesseract binary; rejects text glyphs in raster figures
-gpu = ["torch>=2.1"]
+gpu = ["torch>=2.1", "triton>=3.0"]      # triton: the fused scan of the corpus runners
+workbench = ["jsonschema>=4"]             # export-workbench / replay-kits, with the forensic-metascience toolkit on PYTHONPATH
 
 [project.scripts]
 rngdetect = "rngdetect.cli:main"

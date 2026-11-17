@@ -29,10 +29,10 @@ from pathlib import Path
 from .. import config
 from ..sources import registry
 from .europepmc import _W, max_excess_bits, run_units
-from .pmc_sheets import FILE_TIMEOUT, UNIT_SEQS_MAX, extract_isolated
+from .pmc_sheets import FILE_TIMEOUT, SEQ_MAX_VALUES, UNIT_SEQS_MAX, UNIT_VALUES_MAX, extract_isolated
 
 SET_MARGIN = 30.0            # 10 + log2(1e6 sequences): the default for a set of a few thousand files
-MAX_FILE_BYTES = 1_000_000_000   # rows read are capped (config.SHEET_MAX_ROWS), so big delimited files are fine
+MAX_FILE_BYTES = 1_000_000_000   # delimited text is read only up to config.SHEET_MAX_ROWS rows, so big files are fine
 SKIP_KINDS = {"raster", "pdf_image"}      # unordered marker clouds: `rngdetect screen` handles those
 
 
@@ -76,6 +76,24 @@ def list_files(roots: list[Path], exts: set[str] | None = None) -> list[tuple[st
     return out
 
 
+def _listed_with_sizes(out_dir: Path, roots: list[Path], exts: set[str] | None) -> list[tuple[str, Path, int]]:
+    """list_files plus sizes, cached in <out>/file_lists/ (walking a large set on a busy disk takes an
+    hour; size tiers and restarts reuse the walk). Delete the cache file to see newly added files."""
+    import hashlib
+    import json
+    key = json.dumps([[str(Path(r).resolve()) for r in roots], sorted(exts or extensions())])
+    cache = out_dir / "file_lists" / (hashlib.sha1(key.encode()).hexdigest()[:16] + ".tsv")
+    if cache.exists():
+        rows = [ln.split("\t") for ln in cache.read_text().splitlines() if ln]
+        return [(p, Path(f), int(n)) for p, f, n in rows]
+    out = [(p, f, f.stat().st_size) for p, f in list_files(roots, exts)]
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cache.with_suffix(".tmp")
+    tmp.write_text("".join(f"{p}\t{f}\t{n}\n" for p, f, n in out))
+    tmp.replace(cache)
+    return out
+
+
 def parse_file(task: tuple) -> dict:
     """Sequences of one file worth matching, with their GPU query preparations (a CPU worker)."""
     name, paper, path, max_rows, timeout = task
@@ -101,7 +119,7 @@ def parse_file(task: tuple) -> dict:
             if err is not None:
                 st["errors"].append(err[:300])
                 st["file_error"] = err[:300]
-            n_rows = 0
+            n_rows = n_values = 0
             for s in sorted(found, key=lambda q: q.provenance.axis == "row"):          # columns first
                 st["sequences"] += 1
                 kind = s.provenance.source_kind
@@ -114,6 +132,14 @@ def parse_file(task: tuple) -> dict:
                 if len(seqs) >= UNIT_SEQS_MAX:
                     st["seqs_skipped_budget"] = st.get("seqs_skipped_budget", 0) + 1
                     continue
+                # the same per-sequence and per-unit value caps as pmc_sheets.parse_sheet_shard: the
+                # sequences are pickled to the main process and on to a verify worker
+                if len(s.values) > SEQ_MAX_VALUES:
+                    s.values = s.values[:SEQ_MAX_VALUES]
+                    st["seqs_truncated"] = st.get("seqs_truncated", 0) + 1
+                if n_values + len(s.values) > UNIT_VALUES_MAX:
+                    st["values_skipped_budget"] = st.get("values_skipped_budget", 0) + len(s.values)
+                    continue
                 if max_excess_bits(s.values, s.precision, index.n_streams, index.raw_length) < evidence.MARGIN_BITS:
                     continue
                 st["eligible"] += 1
@@ -121,9 +147,10 @@ def parse_file(task: tuple) -> dict:
                 st["coarse"] += coarse
                 prov = s.provenance.to_dict()
                 ex = dict(prov.get("extra") or {})
-                ex.update({"pmcid": paper, "paper": paper, "file": str(f),
+                ex.update({"pmcid": paper, "paper": paper, "file": str(f), "role_hint": s.role_hint,
                            "sheet": (prov.get("locator") or "").removeprefix("sheet ") or None})
                 prov["extra"] = ex
+                n_values += len(s.values)
                 seqs.append((0, s.values, s.precision, prov, fp_prepare(s.values, s.precision),
                              FusedCorrelation.prepare(s.values, s.precision, clip_mask) if coarse else None))
     except Exception as e:  # noqa: BLE001
@@ -135,13 +162,18 @@ def parse_file(task: tuple) -> dict:
 
 def run(out_dir: Path, roots: list[Path], jobs: int | None = None, index_dir: Path | None = None,
         margin: float = SET_MARGIN, gpu: bool = True, nice: int = 10, max_rows: int = config.SHEET_MAX_ROWS,
-        timeout: int = FILE_TIMEOUT, exts: set[str] | None = None, log=print) -> dict:
+        timeout: int = FILE_TIMEOUT, exts: set[str] | None = None, min_bytes: int = 0,
+        max_bytes: int | None = None, cache_list: bool = False, log=print) -> dict:
     from ..screen import _safe_name
-    files = list_files([Path(r) for r in roots], exts)
+    roots = [Path(r) for r in roots]
+    sized = (_listed_with_sizes(Path(out_dir), roots, exts) if cache_list
+             else [(p, f, f.stat().st_size) for p, f in list_files(roots, exts)])
+    sized = [(p, f, n) for p, f, n in sized if n >= min_bytes and (max_bytes is None or n < max_bytes)]
+    sized.sort(key=lambda t: -t[2])                                     # largest first: shorter tail
+    files = [(p, f) for p, f, _ in sized]
     units = [(_safe_name(str(f)), (_safe_name(str(f)), paper, str(f), max_rows, timeout)) for paper, f in files]
-    units.sort(key=lambda u: -Path(u[1][2]).stat().st_size)            # largest first: shorter tail
     info = {"corpus": [str(r) for r in roots], "source": "file set", "n_files": len(units),
             "n_papers": len({p for p, _ in files}), "max_rows": max_rows, "file_timeout": timeout,
-            "exts": sorted(exts) if exts else None}
+            "exts": sorted(exts) if exts else None, "min_bytes": min_bytes, "max_bytes": max_bytes}
     return run_units(Path(out_dir), units, parse_file, "files", info, jobs=jobs, index_dir=index_dir,
                      margin=margin, gpu=gpu, nice=nice, log=log)

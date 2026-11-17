@@ -1,7 +1,7 @@
 """Stage A fingerprint lookup on the GPU, batched across many sequences.
 
 Same result as `StreamIndex.query` (same candidates, same supports, same order), but the sorted
-key arrays of every shard are resident on the device (~6 GB for the full index: 388M int64 keys
+key arrays of every shard are resident on the device (about 7.5 GB for the main index: 469M int64 keys
 plus int32 stream ids and positions) and the range queries of thousands of sequences run as one
 `searchsorted` per shard. On the CPU each query costs ~6 ms, almost all of it in `searchsorted` on
 memory-mapped keys, which made the corpus table screen CPU bound.

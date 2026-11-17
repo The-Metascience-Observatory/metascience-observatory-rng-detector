@@ -31,12 +31,22 @@ SORTED_MAX_OFFSET = 4000
 PAIRED_MAX_POINTS = 400            # larger stroke/blob clouds in figures are textures, not plotted samples
 PAIRED_CPU_MAX_OFFSET = 256        # the CPU scan is ~100x slower than the GPU one
 FILE_TIMEOUT_S = 600
+# CPU seconds per file for the native tier's coarse correlation scan (it tries every native stream,
+# 13-74 s per rounded column). Past it, later columns get the native fingerprint lookup and order-free
+# match only. No limit with the GPU or --deep.
+NATIVE_COARSE_BUDGET_S = 120
 _INDEX: StreamIndex | None = None
 
 
+class _Timeout(BaseException):
+    """Raised by the per-file alarm. Not an Exception, so the readers' and matchers' broad
+    `except Exception` handlers cannot swallow it and leave the file running with no limit."""
+
+
 def _index(path: Path | None) -> StreamIndex:
+    """The loaded index, reloaded when a different directory is asked for."""
     global _INDEX
-    if _INDEX is None:
+    if _INDEX is None or (path is not None and Path(path).resolve() != Path(_INDEX.path).resolve()):
         _INDEX = StreamIndex(path)
     return _INDEX
 
@@ -64,32 +74,43 @@ def native_stream_ids(index: StreamIndex, suffix: str) -> np.ndarray | None:
     prefixes = config.NATIVE_GENERATORS.get(suffix)
     if not prefixes:
         return None
-    ids = np.array([i for i in range(index.n_streams) if index.spec(i).name.startswith(prefixes)], dtype=np.int64)
-    return ids if 0 < len(ids) < index.n_streams else None
+    cache = index.__dict__.setdefault("_native_ids", {})       # per index: 32k spec names are not rebuilt per file
+    if suffix not in cache:
+        ids = np.array([i for i in range(index.n_streams) if index.spec(i).name.startswith(prefixes)], dtype=np.int64)
+        cache[suffix] = ids if 0 < len(ids) < index.n_streams else None
+    return cache[suffix]
 
 
-def _native_pass(seqs, index, done, hits, seeds_by_page, matchers, deep, backend) -> None:
+def _native_pass(seqs, index, done, hits, seeds_by_page, matchers, deep, backend) -> set[int]:
     """Pass 1b: every sequence not yet explained, against only its file type's native generators, at
-    every seed and offset. Margin raised by NATIVE_EXTRA_BITS for the second family of tests."""
+    every seed. Order-free matching covers every offset with the GPU or --deep and the first
+    SORTED_MAX_OFFSET draws otherwise. Margin raised by NATIVE_EXTRA_BITS for the second family of
+    tests. An ordered hit marks the sequence done; an order-free one does not (the later ordered and
+    trend passes may still find a stronger match). Returns the sequences with an order-free hit."""
     from .match import evidence
-    cache: dict[str, np.ndarray | None] = {}
+    sorted_found: set[int] = set()
     base = evidence.MARGIN_BITS
     evidence.set_margin(base + config.NATIVE_EXTRA_BITS)
+    limited = backend is None and not deep
+    spent = 0.0
+    no_coarse = np.empty(0, dtype=np.int64)
     try:
         for i, s in enumerate(seqs):
             if i in done:
                 continue
             suf = native_suffix(s.provenance.file)
-            if suf not in cache:
-                cache[suf] = native_stream_ids(index, suf)
-            ids = cache[suf]
+            ids = native_stream_ids(index, suf)
             if ids is None:
                 continue
             found = []
             if s.ordered and "ordered" in matchers:
-                for b in match_ordered(s, index, restrict_streams=ids, coarse_streams=ids, backend=backend):
+                t0 = time.time()
+                coarse = no_coarse if limited and spent > NATIVE_COARSE_BUDGET_S else ids
+                for b in match_ordered(s, index, restrict_streams=ids, coarse_streams=coarse, backend=backend):
                     found.append(hit_from_block(s, b, index))
                     seeds_by_page[_page_key(s)].add(index.seed(b.stream_id))
+                spent += time.time() - t0
+            was_ordered = bool(found)
             cap = SORTED_MAX_POINTS if s.ordered else SORTED_MAX_POINTS_UNORDERED
             if not found and "sorted" in matchers and SORTED_MIN_POINTS <= len(s) <= cap:
                 full = deep or backend is not None          # every offset on the GPU; the CPU keeps the cap
@@ -100,29 +121,31 @@ def _native_pass(seqs, index, done, hits, seeds_by_page, matchers, deep, backend
                 h.extra["native_tier"] = suf
             if found:
                 hits.extend(found)
-                done.add(i)
+                (done if was_ordered else sorted_found).add(i)
     finally:
         evidence.set_margin(base)
+    return sorted_found
 
 
 def screen_sequences(seqs: list[Sequence], index: StreamIndex, deep: bool = False, gpu: bool = False,
-                     matchers: tuple[str, ...] = ALL_MATCHERS) -> list[Hit]:
+                     matchers: tuple[str, ...] = ALL_MATCHERS, hits: list[Hit] | None = None) -> list[Hit]:
     """Run the matching logic over the sequences of one file. `matchers` selects the passes:
     'ordered' (fingerprints, coarse scan, known-seed scans), 'sorted' (order-free) and
     'trend' (polynomial trend plus noise) and 'paired' (x, y scatter points matched as pairs when
-    drawing order is lost, e.g. raster images)."""
+    drawing order is lost, e.g. raster images). Hits are appended to `hits` as they are found, so a
+    caller that passes its own list still has them if the file's time limit ends the run."""
     seqs = [s for s in seqs if _plausible(s)]
     backend = None
     if gpu:
         from .match.gpu import get_backend
         backend = get_backend(index)
-    hits: list[Hit] = []
+    hits = [] if hits is None else hits
     seeds_by_page: dict[tuple, set[int]] = defaultdict(set)
-    done: set[int] = set()        # ids of sequences that produced an ordered hit
+    done: set[int] = set()        # sequences already explained by a hit; later passes skip them
 
-    coarse_ids = None if deep else index.stream_ids_for_seeds(config.SHORTLIST_SEEDS)
-    if deep:
-        coarse_ids = np.arange(index.n_streams)
+    short_ids = index.stream_ids_for_seeds(config.SHORTLIST_SEEDS)
+    all_ids = np.arange(index.n_streams)
+    coarse_ids = all_ids if deep else short_ids
     # pass 1: ordered fingerprint lookup (+ correlation scan for coarse values)
     for i, s in enumerate(seqs):
         if not s.ordered or "ordered" not in matchers:
@@ -135,7 +158,7 @@ def screen_sequences(seqs: list[Sequence], index: StreamIndex, deep: bool = Fals
             done.add(i)
 
     # pass 1b: file-type native generators (config.NATIVE_GENERATORS), smaller search
-    _native_pass(seqs, index, done, hits, seeds_by_page, matchers, deep, backend)
+    native_sorted = _native_pass(seqs, index, done, hits, seeds_by_page, matchers, deep, backend)
 
     # pass 2: known seeds on the same page -> exhaustive scan of those seeds' streams
     for i, s in enumerate(seqs):
@@ -147,34 +170,33 @@ def screen_sequences(seqs: list[Sequence], index: StreamIndex, deep: bool = Fals
             for b in scan_streams(s, index, ids, backend=backend):
                 hits.append(hit_from_block(s, b, index))
                 done.add(i)
-        if i not in done and len(s) >= config.MIN_POINTS and "sorted" in matchers:
+        if i not in done and i not in native_sorted and len(s) >= config.MIN_POINTS and "sorted" in matchers:
             for h in match_sorted(s, index, stream_ids=ids, rel_resid=2e-3 if not s.ordered else 1e-4, backend=backend):
                 hits.append(hit_from_sorted(s, h, index))
                 done.add(i)
 
     # pass 3: order-free matching on the shortlist seeds (all streams if deep)
-    short_ids = None if deep else index.stream_ids_for_seeds(config.SHORTLIST_SEEDS)
     for i, s in enumerate(seqs):
         cap = SORTED_MAX_POINTS if s.ordered else SORTED_MAX_POINTS_UNORDERED
-        if i in done or not (SORTED_MIN_POINTS <= len(s) <= cap) or "sorted" not in matchers:
+        if i in done or i in native_sorted or not (SORTED_MIN_POINTS <= len(s) <= cap) or "sorted" not in matchers:
             continue
         rel = 2e-3 if not s.ordered else 1e-4
-        for h in match_sorted(s, index, stream_ids=short_ids, max_offset=None if deep else SORTED_MAX_OFFSET,
-                              rel_resid=rel, backend=backend):
+        for h in match_sorted(s, index, stream_ids=None if deep else short_ids,
+                              max_offset=None if deep else SORTED_MAX_OFFSET, rel_resid=rel, backend=backend):
             hits.append(hit_from_sorted(s, h, index))
             done.add(i)
 
     # pass 4: trend plus noise, on ordered sequences nothing else explained. Every stream with
     # the GPU or --deep (one batched convolution per sequence), the shortlist seeds otherwise.
     if "trend" in matchers:
-        trend_ids = np.arange(index.n_streams) if (gpu or deep) else index.stream_ids_for_seeds(config.SHORTLIST_SEEDS)
+        trend_ids = all_ids if (gpu or deep) else short_ids
         todo = [i for i, s in enumerate(seqs) if i not in done and s.ordered]
         for k, h in match_trend_many([seqs[i] for i in todo], index, trend_ids, backend=backend):
             hits.append(hit_from_trend(seqs[todo[k]], h, index))
     # pass 5: paired (x, y) matching for scatter families without drawing order (raster images).
     # Tolerates missed and spurious markers; offsets limited to the first PAIRED_MAX_OFFSET draws.
     if "paired" in matchers:
-        paired_ids = np.arange(index.n_streams) if deep else index.stream_ids_for_seeds(config.SHORTLIST_SEEDS)
+        paired_ids = all_ids if deep else short_ids
         seen_fam: set = set()
         for i, s in enumerate(seqs):
             p = s.provenance
@@ -254,7 +276,13 @@ def screen_file(path: str | Path, index_dir: Path | None = None, deep: bool = Fa
                 result["inventory"] = inventory(path)
             except Exception as e:  # noqa: BLE001
                 result["inventory"] = {"error": str(e)}
-        hits = screen_sequences(seqs, index, deep=deep, gpu=gpu, matchers=tuple(matchers))
+        hits: list[Hit] = []
+        try:
+            screen_sequences(seqs, index, deep=deep, gpu=gpu, matchers=tuple(matchers), hits=hits)
+        except _Timeout:
+            # keep what the earlier passes found; the later passes did not finish
+            corroborate(hits)
+            result["error"] = f"timeout after {FILE_TIMEOUT_S}s (hits are those found before it)"
         result["hits"] = [h.to_dict() for h in sorted(hits, key=lambda h: (h.tier, -h.n))]
     except Exception as e:  # noqa: BLE001
         result["error"] = f"{type(e).__name__}: {e}"
@@ -270,10 +298,6 @@ def _safe_name(path: str) -> str:
     result file, and all but the first would be skipped as already done."""
     h = hashlib.sha1(str(Path(path).resolve()).encode()).hexdigest()[:8]
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(path).name)[:150] + "." + h
-
-
-class _Timeout(Exception):
-    pass
 
 
 def _alarm(signum, frame):
@@ -340,8 +364,10 @@ def screen_paths(inputs: list[str], out_dir: str | Path, jobs: int = 8, index_di
     t0 = time.time()
     tasks = [(p, str(out_dir), index_dir, deep, gpu, tuple(matchers)) for p in paths]
     counts: dict[str, int] = defaultdict(int)
+    from .match import evidence
+    margin_before = evidence.MARGIN_BITS
     if jobs <= 1:
-        _init_worker(nice, margin)
+        _init_worker(nice, margin)          # runs in this process: the margin is put back below
         it = map(_worker, tasks)
     else:
         if gpu:   # CUDA cannot be used in forked children
@@ -359,3 +385,5 @@ def screen_paths(inputs: list[str], out_dir: str | Path, jobs: int = 8, index_di
     if jobs > 1:
         pool.close()
         pool.join()
+    else:
+        evidence.set_margin(margin_before)

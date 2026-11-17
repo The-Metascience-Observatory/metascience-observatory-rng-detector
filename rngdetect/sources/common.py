@@ -141,6 +141,31 @@ def axis_roles(xs: np.ndarray, ys: np.ndarray, cal_x: bool | None = None,
     return rx, ry, all_idx
 
 
+STRIP_MAX_FRAC = 0.25      # a jitter strip spans under this share of its panel along the jitter axis ...
+STRIP_RATIO = 2.5          # ... and the other (data) axis spans at least this many times that share
+
+
+def strip_jitter(v: np.ndarray, w: np.ndarray, panel: tuple | None, axis: str) -> bool:
+    """True when points look like one jittered strip of a strip/violin/box/dot plot along `axis`.
+
+    The values of a category in such plots are drawn as a narrow band: category position plus a
+    small random offset (ggplot2 geom_jitter, seaborn stripplot, matplotlib scatter with added
+    noise), each category often its own marker family or colour, so `structured_clusters` (which
+    needs several groups inside one family) cannot see it. Plot ranges are fitted to the data, so
+    measured values almost never fill less than a quarter of their panel along one axis while
+    spreading widely along the other. Matches on such an axis are the plotting software's jitter,
+    not data (tier 3); the other axis is kept as data.
+    """
+    if panel is None or len(v) < config.MIN_POINTS:
+        return False
+    x0, y0, x1, y1 = panel
+    pa, pb = (x1 - x0, y1 - y0) if axis == "x" else (y1 - y0, x1 - x0)
+    if pa <= 0 or pb <= 0:
+        return False
+    fa, fb = float(np.ptp(v)) / pa, float(np.ptp(w)) / pb
+    return 0 < fa < STRIP_MAX_FRAC and fb >= STRIP_RATIO * fa
+
+
 def sequences_from_family(fam: Family, kind: str, file: str, locator: str, name: str,
                           precision: float, ordered: bool,
                           calib_x: Affine | None = None, calib_y: Affine | None = None,
@@ -156,8 +181,12 @@ def sequences_from_family(fam: Family, kind: str, file: str, locator: str, name:
     bbox = fam.bbox
     out: list[Sequence] = []
 
-    def mk(values, axis, role, scope, calib, extra=None, cov=None, cov_label=""):
-        prov = Provenance(kind, file, locator, name, axis, scope, bbox, {**fam.extra, **(extra or {})})
+    def mk(values, axis, role, scope, calib, extra=None, cov=None, cov_label="", other_vals=None):
+        ex = {**fam.extra, **(extra or {})}
+        if role != "jitter" and other_vals is not None and strip_jitter(values, other_vals, fam.panel, axis):
+            role = "jitter"
+            ex["artefact"] = "plot jitter: a narrow strip along this axis, spread along the other"
+        prov = Provenance(kind, file, locator, name, axis, scope, bbox, ex)
         return Sequence(values, ordered, prov, precision, role, calib, cov, cov_label)
 
     for axis, vals, role, calib, other, other_role in (("x", xs, rx, calib_x, ys, ry), ("y", ys, ry, calib_y, xs, rx)):
@@ -168,11 +197,11 @@ def sequences_from_family(fam: Family, kind: str, file: str, locator: str, name:
         cov_ok = other_role in ("data", "unknown")
         olabel = "y" if axis == "x" else "x"
         out.append(mk(vals, axis, hint, "family", calib, {"n_markers": len(fam.markers)},
-                      other if cov_ok else None, olabel if cov_ok else ""))
+                      other if cov_ok else None, olabel if cov_ok else "", other_vals=other))
         if hint != "jitter" and len(clusters) > 1:
             for k, idx in enumerate(clusters):
                 if len(idx) >= config.MIN_POINTS:
                     out.append(mk(vals[idx], axis, hint, f"cluster {k}", calib,
                                   {"n_markers": int(len(idx)), "member_indices": idx.tolist()},
-                                  other[idx] if cov_ok else None, olabel if cov_ok else ""))
+                                  other[idx] if cov_ok else None, olabel if cov_ok else "", other_vals=other[idx]))
     return out

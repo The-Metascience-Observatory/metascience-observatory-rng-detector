@@ -145,3 +145,22 @@ def test_gpu_fault_stops_for_restart_then_falls_back_to_cpu(small_index_dir, tmp
     assert "GPU faulted 2x" in st["coarse_scan_skipped"]
     hits = [json.loads(l) for l in (out / "PMC12_PMC1234.jsonl").read_text().splitlines()]
     assert {h["seed"] for h in hits} >= {7, 42}          # the CPU fingerprint lookup still finds them
+
+
+def test_unit_value_budget_and_long_columns_are_capped(small_index_dir, tmp_path, monkeypatch):
+    """Big units are cut to a value budget (columns first) and long columns to their first values;
+    both are counted in the unit's stats."""
+    from rngdetect.corpus import pmc_sheets as P
+    from rngdetect.corpus.europepmc import _init
+    _init(str(small_index_dir), 10.0, 0)
+    art = tmp_path / "PMC1" / "PMC1234" / "PMC1234567.1"
+    art.mkdir(parents=True)
+    rng = np.random.default_rng(0)
+    m = np.round(rng.normal(0, 1, (300, 4)), 4)
+    (art / "big.csv").write_text("a,b,c,d\n" + "\n".join(",".join(map(str, r)) for r in m) + "\n")
+    monkeypatch.setattr(P, "SEQ_MAX_VALUES", 100)
+    monkeypatch.setattr(P, "UNIT_VALUES_MAX", 250)
+    res = P.parse_sheet_shard(("u", [str(art)], P.MAX_ROWS, 60))
+    st = res["stats"]
+    assert st["seqs_truncated"] >= 2 and st["values_skipped_budget"] >= 100
+    assert all(len(s[1]) <= 100 for s in res["seqs"]) and sum(len(s[1]) for s in res["seqs"]) <= 250

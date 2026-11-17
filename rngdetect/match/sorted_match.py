@@ -83,6 +83,8 @@ _PREFIX_CACHE_MAX_CELLS = 8_000_000
 def _prefix_sums(S: np.ndarray) -> np.ndarray:
     """Cumulative sums of S, S^2, S^3, S^4 along each row, with a leading zero: shape (4, rows, L+1)."""
     P = np.zeros((4, S.shape[0], S.shape[1] + 1))
+    if np.isnan(S).any():          # a NaN draw would spread to every later window of its stream
+        S = np.nan_to_num(S)
     Sk = S.copy()
     for k in range(4):
         np.cumsum(Sk, axis=1, out=P[k, :, 1:])
@@ -169,7 +171,6 @@ def _sliding_moments(S: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
 
 def _batch_fit(o: np.ndarray, W: np.ndarray):
     """Affine fit of sorted observed o (n,) against each row of W (m, n): returns b, a, r, max|resid|."""
-    n = len(o)
     om = o.mean()
     oc = o - om
     wm = W.mean(axis=1, keepdims=True)

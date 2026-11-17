@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 from pathlib import Path
 
 import fitz
@@ -107,7 +106,7 @@ def families_on_page(page) -> list[Family]:
 def _image_array(doc, page, info) -> np.ndarray | None:
     """RGB array of an embedded figure image, or None for small images and page scans."""
     xref = info[0]
-    if info[2] < MIN_IMAGE_PX or info[3] < MIN_IMAGE_PX:
+    if info[2] < MIN_IMAGE_PX or info[3] < MIN_IMAGE_PX or info[2] * info[3] > config.MAX_IMAGE_PIXELS:
         return None
     rects = page.get_image_rects(xref)
     if rects and max(r.get_area() for r in rects) > MAX_IMAGE_PAGE_FRACTION * page.rect.get_area():

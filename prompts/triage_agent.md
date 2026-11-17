@@ -5,8 +5,8 @@ path per line, and `{AI_NAME}` with the model that runs it.
 
 ---
 
-An automated screen (`rngdetect`) found that some values a paper publishes, in its tables or
-supplementary spreadsheets, equal the output of a seeded random-number generator. The match is
+An automated screen (`rngdetect`) found that some values a paper publishes, in its tables,
+supplementary data files or plotted figures, equal the output of a seeded random-number generator. The match is
 usually exact and is checked by a replay kit, so it is almost never a coincidence. Your job is
 to decide, from the paper's own words, **what those values are presented as**. You are not
 building anything and not judging anyone.
@@ -42,7 +42,27 @@ Paper folders:
 3. Also ask whether this is a **screen artefact**, meaning the matched values are not really
    data at all: row numbers, IDs, a constant or sorted column, or a tiny integer column. If so,
    say so in the note.
-4. Write `<folder>/rng_triage.md`:
+4. **Figure findings** (the context has a "Figure findings" section). Open both pictures it names
+   with the Read tool: `triage_fig_<n>.png` (the matched region boxed in red) and
+   `triage_page_<n>.png`. Then decide which of these it is:
+   - **Plot jitter (screen artefact).** The matched axis is the small random sideways spread that
+     plotting software adds so points do not overlap: dots in a strip, dot, violin, box or bar
+     plot, scattered left-right around each category position (ggplot2 `geom_jitter`, seaborn
+     `stripplot`, `x + runif(...)`). The category axis has text labels or a few group positions,
+     and the matched axis is that one. Uniform generators are typical. Then write
+     `Screen artefact: yes (plot jitter)`. Jitter on one axis says nothing about the values on the
+     other axis.
+   - **Generated figure the paper discloses** (category A): a simulation, a synthetic or phantom
+     dataset, a method demonstration, a toy example, a sampled reference or null distribution,
+     random initialisation, Monte Carlo draws, a schematic.
+   - **Plotted values presented as measured or as results** (category C): the matched axis
+     carries the data (measurements, predictions, observed or "true" values), and the paper
+     presents them as real, with no disclosure.
+   - Category B when the picture and the text leave it open.
+   Check the axis labels and the caption before deciding; quote the caption or the sentence the
+   decision rests on. Short series (under 20 points) and plots where both axes matched are
+   flagged in the context: weigh them, but decide from the figure.
+5. Write `<folder>/rng_triage.md`:
 
    ```
    # Triage: <paper title>
@@ -54,7 +74,7 @@ Paper folders:
    - **What the paper says they are:** "<exact quote>" (<section>)
    - **Disclosure:** "<exact quote of any statement that the values were simulated or random>" (<section>), or: none found in the Methods, captions, data availability or the sentences mentioning simulation or randomness.
    - **Reason:** <1–3 sentences>
-   - **Screen artefact:** no, or yes: <why>
+   - **Screen artefact:** no, or yes (plot jitter | row numbers | IDs | ...): <why>
    - Triaged by {AI_NAME} from triage_context.md<, plus the article XML if you opened it>.
    ```
 
@@ -64,7 +84,7 @@ Paper folders:
 
 - Neutral language. Never write "fabricated", "fake", "fraud" or "misconduct". The values
   "equal" or "are reproduced by" generator output.
-- Write only `rng_triage.md` in each listed folder. Don't edit, move or delete anything else,
+- Write only `rng_triage.md` in each listed folder (reading the PNG pictures is fine). Don't edit, move or delete anything else,
   and don't run the replay kits or `rngdetect`.
 - If a folder already has `rng_triage.md`, leave it unchanged and report it as skipped.
 - After writing, run

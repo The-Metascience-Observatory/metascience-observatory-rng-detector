@@ -1,6 +1,20 @@
 # Plan: reproduction repos for the remaining rng_europepmc_screen papers
 
-Draft, 2026-11-12. Nothing here has started.
+Draft, 2026-11-12. The sections below are the plan as first written; this status block was added
+on 2026-11-13.
+
+## Status on 2026-11-13
+
+- **Counts** (a snapshot; the project is still being added to): `rng_europepmc_screen/` holds
+  396 paper folders with `findings.v2.json`, 291 with an `rng_triage.md`, and 175 reproduction
+  repos. Some papers sit one level down in `likely_innocent/`.
+- **Done from Stage 0:**
+  - the prompt changes of item 1 are in `prompts/reproduction_repo_agent.md`;
+  - `scripts/check_repo.py` exists (item 2; what it checks is listed there as it now is);
+  - `scripts/triage_extract.py` and `prompts/triage_agent.md` cover the triage-only pass of Stage 1.
+- **Not written:** the driver `scripts/run_repo_agents.py` (item 3) and its `runs/repo_queue.csv`
+  and `runs/repo_rollout.csv`. Agents have been started by hand.
+- The "Where things stand" numbers below (191 folders, 9 repos) are those of 2026-11-12.
 
 ## Where things stand
 
@@ -23,14 +37,13 @@ first job is a triage decision for every folder; the expected number of repos is
 **What we have:**
 - the agent prompt (`prompts/reproduction_repo_agent.md`), with the pilot fixes;
 - the kits;
-- the pilot's checker and independent-check scripts (scratch, not yet in the repo);
+- the pilot's checker, now `scripts/check_repo.py`; its independent-check script is still scratch;
 - the backfill script (`scripts/backfill_repo_kits.py`).
 
 **What is missing:**
 - an unattended driver;
 - triage for the spreadsheet papers;
-- author data for the spreadsheet papers;
-- a repeatable QA gate.
+- author data for the spreadsheet papers.
 
 ## Stage 0: tooling (me, about half a day)
 
@@ -44,18 +57,35 @@ first job is a triage decision for every folder; the expected number of repos is
      every folder, repo or not.
    - Flagged papers that share authors but have no repo yet are listed as "Related flagged paper
      (no reproduction repo yet)" in the README; Stage 5 turns them into links.
-2. **`scripts/check_repo.py`**, the QA gate, promoted from the pilot's `review_repo.py`. Exit 0
-   only when all of these hold:
-   - **Layout:** title format and GitHub "about" text, the rngdetect version line, no "how it was
-     found" section, the funding quote last with no "federal funder" wording, AI disclosure
-     present, no `.github/`.
-   - **Data files:** `compare.csv` columns are published, generated, diff; `sources/` is ignored
-     and untracked.
-   - **Code:** `replay.py`, `replay.R`/`replay.m` and `checks.py` exit 0, and no code imports
-     `rngdetect`.
-   - **Quotations:** every quotation is found in the article XML or a named supplementary file.
-   - **Length:** README at most about 1,800 words; comparison tables at most about 10 columns.
-   - **Kit:** the kit folder and section are present and the kit replays.
+2. **`scripts/check_repo.py PAPER_FOLDER [--no-run]`**, the QA gate, promoted from the pilot's
+   `review_repo.py`. It prints `RESULT: PASS` and exits 0 only when all of these hold:
+   - **Triage note:** `rng_triage.md` exists and states `Category: A/B/C` and `Decision: repo /
+     note only / not reproducible / pending`; at most one repo, and one exists exactly when the
+     decision is `repo` (`pending` allows either).
+   - **Repo name:** `<Journal>-<year>-PMC<id>-<paper folder>-<up to 5 words>`, at most 100
+     characters.
+   - **README layout:** title format, summary bullets, the rngdetect version line, no "how it was
+     found" section, the funding statement as the last line with no "federal funder" wording, the
+     AI-assistance sentence, none of the words fabricated, fraud, fake or misconduct.
+   - **Length:** README over 2,200 words fails (a warning from 2,000; the target is about 1,800).
+     The kit section is not counted.
+   - **Kit:** the `rngdetect_replay_kit/` folder and its README section are present.
+   - **Data files:** `compare.csv` has published, generated and diff columns and no match column;
+     `sources/` is in `.gitignore` and untracked.
+   - **Git:** `README.md`, `replay.py`, `compare.csv`, `requirements.txt` and `.gitignore` are
+     committed, the working tree is clean, a commit trailer is present, any remote is the
+     reproductions organisation, and there is no `.github/`.
+   - **Code:** no script imports `rngdetect`; unless `--no-run`, `replay.py`, `checks.py`,
+     `replay.m` and `replay.R` exit 0.
+
+   Warnings only, which do not change the exit code:
+   - a quotation of 30 or more characters that is not found in the article XML (supplementary
+     files are not searched);
+   - a markdown table wider than 12 columns.
+
+   Reported for information: the result of running the kit's own `replay.py`. The GitHub "About"
+   text is not checked. The replays rewrite `compare.csv`; the gate puts tracked files back
+   afterwards, and only in a working tree that was clean before.
 3. **`scripts/run_repo_agents.py`**, the driver:
    - reads a queue CSV and runs N agents in parallel (default 4) at nice 10 with
      `OMP_NUM_THREADS=1`;

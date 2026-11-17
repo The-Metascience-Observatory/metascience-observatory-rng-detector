@@ -56,7 +56,7 @@ if triage.exists():
     check(bool(m), "triage note states 'Decision: repo / note only / not reproducible / pending'")
     decision = m.group(1).lower() if m else None
 
-repos = [Path(p) for p in sorted(glob.glob(str(F / "PMC*-*/"))) if (Path(p) / ".git").exists()]
+repos = [g.parent for g in sorted(F.glob("*/.git"))]
 check(len(repos) <= 1, f"at most one repo ({len(repos)} found)")
 if decision == "repo":
     check(len(repos) == 1, "decision is 'repo' and a repo exists")
@@ -68,7 +68,8 @@ article = norm(" ".join(ET.parse(xml).getroot().itertext())) if xml else ""
 
 for R in repos:
     print("repo:", R.name)
-    check(re.fullmatch(r"PMC\d+-[a-z0-9]+(-[a-z0-9]+){0,4}", R.name) is not None, "repo name PMC<id>-<up to 5 words>")
+    check(re.fullmatch(r"[A-Za-z0-9]+(-[A-Za-z0-9]+)*-(19|20)\d\d-PMC\d+-" + re.escape(F.name) + r"-[a-z0-9]+(-[a-z0-9]+){0,4}", R.name)
+          is not None and len(R.name) <= 100, "repo name <Journal>-<year>-PMC<id>-<paper folder>-<up to 5 words>, at most 100 characters")
     readme = (R / "README.md").read_text() if (R / "README.md").exists() else ""
     lines = readme.splitlines()
     check(bool(lines) and lines[0].startswith('# Reproducing data in "')
@@ -130,7 +131,10 @@ for R in repos:
         if (R / "rngdetect_replay_kit/replay.py").exists():
             rc, last = run(["python3", "replay.py"], R / "rngdetect_replay_kit")
             print(f"  info rngdetect_replay_kit/replay.py: exit {rc} | {last}")
-        subprocess.run(["git", "-C", str(R), "checkout", "--", "."], capture_output=True)   # replays rewrite compare.csv
+        # The replays rewrite tracked outputs (compare.csv). Put them back, but only in a tree that was
+        # clean before: in a dirty one this would also throw away the author's uncommitted edits.
+        if not status.strip():
+            subprocess.run(["git", "-C", str(R), "checkout", "--", "."], capture_output=True)
 
 print(f"RESULT: {'FAIL' if bad else 'PASS'} ({len(bad)} bad, {len(warn)} warnings)")
 sys.exit(1 if bad else 0)

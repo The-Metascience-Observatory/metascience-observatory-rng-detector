@@ -28,12 +28,12 @@ that up is the human (or agent) step that follows.
 from __future__ import annotations
 
 import csv
-import json
 import math
 import os
 import re
 import shutil
 import subprocess
+import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -46,7 +46,23 @@ KIT_DIR = "replay"
 MAX_DECIMALS = 12
 PY_TIMEOUT = 300
 
-PY_FAMILIES = {"numpy_legacy", "numpy_pcg64", "numpy_mt19937", "python_random"}
+MATLAB_GENS = {"matlab", "matlab_v5", "matlab_v4"}
+# MATLAB blocks are replayed in Python from the exact draws MATLAB exported (randn's ziggurat has no
+# bit-exact open reimplementation): the kit ships the block's window as a text file.
+PY_FAMILIES = {"numpy_legacy", "numpy_pcg64", "numpy_mt19937", "python_random"} | MATLAB_GENS
+
+
+def _matlab_call(spec, seed: int, length: int) -> str:
+    g, fam = spec.generator, spec.family
+    fn = "rand" if fam == "uniform" else "randn"
+    if g == "matlab":
+        return f"rng({seed}); {fn}({length}, 1)"
+    return f"{fn}('{'state' if g == 'matlab_v5' else 'seed'}', {seed}); {fn}({length}, 1)"
+
+
+def _matlab_file(p: dict) -> str:
+    start, end = max(p["offset"], 0), p["offset"] + p["n"]
+    return f"matlab_{p['spec'].name.replace(':', '_')}_seed{p['seed']}_{start}-{end - 1}.txt"
 
 
 # ------------------------------------------------------------------------------ helpers
@@ -335,7 +351,14 @@ def _py_source(plans: list[dict]) -> str:
             out.append(f"# not replayed here: {p.get('why_not') or 'R stream, see replay.R'}")
             out.append("")
             continue
-        out += _py_stream(spec, p["seed"], p["offset"] + p["n"])
+        if spec.generator in MATLAB_GENS:
+            start, end = max(p["offset"], 0), p["offset"] + p["n"]
+            out += [f"# MATLAB: {_matlab_call(spec, p['seed'], end)}  -- positions {start}-{end - 1} of that output,",
+                    f"# exported from MATLAB itself into {_matlab_file(p)} (one draw per line, full precision)",
+                    f"stream = np.full({end}, np.nan)",
+                    f"stream[{start}:{end}] = np.loadtxt(HERE / {_matlab_file(p)!r}, ndmin=1)"]
+        else:
+            out += _py_stream(spec, p["seed"], p["offset"] + p["n"])
         w = _family_word(spec)
         if p.get("lead"):
             out.append(f"{w} = np.concatenate([np.full({p['lead']}, np.nan), stream[0:{p['offset'] + p['n']}]])"
@@ -570,6 +593,10 @@ def _write_kit(paper_dir: Path, results: list[dict], doc: dict, *, check: bool,
         w = csv.DictWriter(f, list(csv_rows[0]))
         w.writeheader()
         w.writerows(csv_rows)
+    for p in plans:
+        if p["lang"] == "python" and p["spec"].generator in MATLAB_GENS:
+            win = p["draws"][p.get("lead", 0):]
+            (kit / _matlab_file(p)).write_text("".join(f"{float(v)!r}\n" for v in win))
     (kit / "replay.py").write_text(_py_source(plans))
     r_src, m_src = _r_source(plans), _m_source(plans, kit)
     if r_src:
@@ -583,7 +610,8 @@ def _write_kit(paper_dir: Path, results: list[dict], doc: dict, *, check: bool,
     summary["n_blocks_r"] = sum(p["lang"] == "r" for p in plans)
     summary["n_blocks_not_replayable"] = sum(p["lang"] is None for p in plans)
     if check:
-        summary["python"] = _run(["python3", "-I", "replay.py"], kit) if summary["n_blocks_python"] else None
+        # this interpreter, not whichever `python3` is first on PATH (which may lack numpy)
+        summary["python"] = _run([sys.executable, "-I", "replay.py"], kit) if summary["n_blocks_python"] else None
         summary["r"] = (_run(["Rscript", "replay.R"], kit) if r_src and shutil.which("Rscript") else
                         ({"ran": False, "error": "Rscript not found"} if r_src else None))
         summary["octave"] = (_run(["octave", "--no-gui", "--quiet", "replay.m"], kit) if m_src and shutil.which("octave")
@@ -606,7 +634,9 @@ def _write_kit(paper_dir: Path, results: list[dict], doc: dict, *, check: bool,
     m = re.search(r"\((\d+) more within the screen's fit", (summary.get("python") or {}).get("summary") or "")
     summary["n_within_fit"] = int(m.group(1)) if m else 0
     checks = [c for c in (summary.get("python"), summary.get("r"), summary.get("octave")) if c]
-    summary["all_reproduced"] = (bool(checks) and all(c.get("exit") == 0 for c in checks)
+    # replay.m always exits 0, so the counts it prints are compared too
+    summary["all_reproduced"] = (bool(checks) and all(c.get("exit") == 0 and c.get("reproduced") == c.get("claimed")
+                                                      for c in checks)
                                  and summary["translation_ok"] is not False and summary["n_blocks_not_replayable"] == 0)
     (kit / "README.md").write_text(_readme(plans, summary))
 

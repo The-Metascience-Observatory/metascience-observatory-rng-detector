@@ -1,4 +1,6 @@
-"""Command line interface."""
+"""rngdetect: find values that are the output of a seeded random-number generator.
+
+See README.md for what each command does, the one-off index build and the generator exports."""
 
 from __future__ import annotations
 
@@ -58,7 +60,7 @@ def cmd_extract(a):
         p = s.provenance
         print(f"{p.source_kind:10s} {p.locator:18s} {p.family:14s} {p.axis:6s} {p.scope:10s} "
               f"role={s.role_hint:8s} n={len(s):5d} ordered={s.ordered} precision={s.precision:g}"
-              + (f" calibrated" if s.calibration else ""))
+              + (" calibrated" if s.calibration else ""))
 
 
 def cmd_screen(a):
@@ -132,7 +134,10 @@ def cmd_export_workbench(a):
                                corpus=Path(a.corpus) if a.corpus else None, jobs=a.jobs,
                                push=a.push, dry_run=a.dry_run,
                                sheet_runs=[Path(r) for r in a.pmc_sheets or []],
-                               triage=Path(a.triage) if a.triage else None)
+                               triage=Path(a.triage) if a.triage else None,
+                               pdf_runs=[Path(r) for r in a.pmc_pdfs or []],
+                               file_runs=[Path(r) for r in a.file_runs or []],
+                               table_hits=not a.no_table_hits)
         short = {k: v for k, v in rep.items() if k != "papers"}
         short["papers"] = rep["papers"][:20]
         print(json.dumps(short, indent=1))
@@ -175,7 +180,26 @@ def cmd_pmc_sheets(a):
         tot = run(Path(a.out), Path(a.mirror or DEFAULT_MIRROR), pmcids, jobs=a.jobs, index_dir=a.index,
                   margin=a.margin_bits if a.margin_bits is not None else CORPUS_MARGIN, gpu=not a.cpu,
                   nice=a.nice, max_rows=a.max_rows or MAX_ROWS, timeout=a.file_timeout or FILE_TIMEOUT,
-                  exts={e if e.startswith(".") else "." + e for e in a.ext.lower().split(",")} if a.ext else None)
+                  exts={e if e.startswith(".") else "." + e for e in a.ext.lower().split(",")} if a.ext else None,
+                  min_bytes=a.min_bytes, max_bytes=a.max_bytes, cache_list=a.cache_list)
+    except GpuFault as e:
+        print(f"GPU fault: {e}", flush=True)
+        sys.exit(GPU_FAULT_EXIT)
+    print(json.dumps(tot))
+
+
+def cmd_pmc_pdfs(a):
+    from .corpus.europepmc import GPU_FAULT_EXIT, GpuFault
+    from .corpus import pmc_pdfs
+    if not a.cpu:
+        from .match.gpu import available
+        if not available():
+            sys.exit("the corpus run needs PyTorch with CUDA (or pass --cpu for fingerprint matching only)")
+    ids = set(Path(a.pmcids).read_text().split()) if a.pmcids else None
+    try:
+        tot = pmc_pdfs.run(Path(a.out), fraction=a.fraction, pmcids=ids, jobs=a.jobs, index_dir=a.index,
+                           margin=a.margin_bits, gpu=not a.cpu, nice=a.nice, mirror=Path(a.mirror),
+                           unit_articles=a.unit_articles)
     except GpuFault as e:
         print(f"GPU fault: {e}", flush=True)
         sys.exit(GPU_FAULT_EXIT)
@@ -194,7 +218,8 @@ def cmd_fileset(a):
         tot = run(Path(a.out), [Path(r) for r in a.roots], jobs=a.jobs, index_dir=a.index,
                   margin=a.margin_bits if a.margin_bits is not None else SET_MARGIN, gpu=not a.cpu,
                   nice=a.nice, timeout=a.file_timeout or FILE_TIMEOUT,
-                  exts={e if e.startswith(".") else "." + e for e in a.ext.lower().split(",")} if a.ext else None)
+                  exts={e if e.startswith(".") else "." + e for e in a.ext.lower().split(",")} if a.ext else None,
+                  min_bytes=a.min_bytes, max_bytes=a.max_bytes, cache_list=a.cache_list)
     except GpuFault as e:
         print(f"GPU fault: {e}", flush=True)
         sys.exit(GPU_FAULT_EXIT)
@@ -264,9 +289,9 @@ def main(argv=None):
                    help="worker processes (default: half the CPUs, leaving the rest for other work)")
     s.add_argument("--nice", type=int, default=10, help="scheduling niceness for workers (0 = normal priority)")
     s.add_argument("--index", type=Path, default=None)
-    s.add_argument("--deep", action="store_true", help="order-free and coarse matching against every indexed seed (slow on CPU; use with --gpu)")
+    s.add_argument("--deep", action="store_true", help="order-free, coarse, trend and paired matching against every indexed seed, not only the shortlist (slow on CPU; use with --gpu)")
     s.add_argument("--gpu", action="store_true", help="propose order-free and coarse candidates on a CUDA GPU (PyTorch); "
-                   "verification stays on the CPU. With --deep each worker holds ~1.4 GB of GPU memory, so use fewer --jobs")
+                   "verification stays on the CPU. Each worker holds about 2 GB of GPU memory (every stream, for the trend pass), so use few --jobs")
     s.add_argument("--matchers", default="auto",
                    help="comma-separated passes to run: ordered, sorted, trend (trend plus noise), "
                         "paired (x, y scatter points without drawing order, e.g. raster images). "
@@ -309,6 +334,15 @@ def main(argv=None):
     x.add_argument("--pmc-sheets", nargs="+", default=None, metavar="SHEETS_RUN",
                    help="(--europepmc) `rngdetect pmc-sheets` run dir(s): their spreadsheet hits join the same "
                         "papers (file copied to <paper>/supplementary/, rows anchored by cell)")
+    x.add_argument("--pmc-pdfs", nargs="+", default=None, metavar="PDFS_RUN",
+                   help="(--europepmc) `rngdetect pmc-pdfs` run dir(s): each article with a tier 1-2 PDF hit gets "
+                        "its screened PDF saved in the paper folder and figure findings anchored by page and box")
+    x.add_argument("--file-runs", nargs="+", default=None, metavar="FILESET_RUN",
+                   help="(--europepmc) `rngdetect fileset` run dir(s) over archive members (e.g. runs/archives_screen): "
+                        "handled like sheet runs")
+    x.add_argument("--no-table-hits", action="store_true",
+                   help="(--europepmc) leave the table run's own hits out (it only supplies article XML): "
+                        "for a project of PDF findings only")
     x.add_argument("--triage", default=None, help="(--europepmc) table review CSV (category, pmcid, note): "
                    "each paper's category is added to its table rows' notes, never as a review decision")
     x.add_argument("--jobs", type=int, default=8, help="(--europepmc) shard readers")
@@ -334,7 +368,7 @@ def main(argv=None):
     ep.add_argument("--margin-bits", type=float, default=None,
                     help="evidence margin beyond the search size (default 36: corpus-wide chance hits < ~1/1000)")
     ep.add_argument("--max-articles", type=int, default=0, help="per shard, for quick tests (0 = all)")
-    ep.add_argument("--cpu", action="store_true", help="no GPU: fingerprint matching only (no coarse/trend scan)")
+    ep.add_argument("--cpu", action="store_true", help="no GPU: fingerprint matching only (no coarse scan)")
     ep.set_defaults(fn=cmd_europepmc)
 
     ps = sub.add_parser("pmc-sheets", help="screen supplementary spreadsheets in the shared PMC OA mirror (GPU)")
@@ -362,7 +396,25 @@ def main(argv=None):
     fs.add_argument("--file-timeout", type=int, default=None, help="seconds per file (default 120)")
     fs.add_argument("--cpu", action="store_true", help="no GPU: fingerprint matching only")
     fs.add_argument("--ext", default=None, help="only these file types, comma-separated (e.g. sav,docx)")
+    fs.add_argument("--cache-list", action="store_true",
+                    help="list the files once and reuse the list (in <out>/file_lists/) on restarts and size tiers")
+    fs.add_argument("--min-bytes", type=int, default=0, help="only files at least this large")
+    fs.add_argument("--max-bytes", type=int, default=None,
+                    help="only files smaller than this (run big files with fewer --jobs: parse memory grows with size)")
     fs.set_defaults(fn=cmd_fileset)
+    pp = sub.add_parser("pmc-pdfs", help="phase 3a: stream PMC open-access PDFs, screen their vector plot "
+                                          "markers, delete each PDF after its unit (GPU)")
+    pp.add_argument("--out", required=True)
+    pp.add_argument("--fraction", type=float, default=0.01, help="share of articles, chosen by PMCID hash (default 0.01)")
+    pp.add_argument("--pmcids", default=None, help="file of PMCIDs to screen instead of a fraction")
+    pp.add_argument("--jobs", type=int, default=4)
+    pp.add_argument("--unit-articles", type=int, default=25)
+    pp.add_argument("--nice", type=int, default=10)
+    pp.add_argument("--index", type=Path, default=None)
+    pp.add_argument("--margin-bits", type=float, default=36.0)
+    pp.add_argument("--mirror", default="/media/dan/24tb/corpora/pmc_oa")
+    pp.add_argument("--cpu", action="store_true")
+    pp.set_defaults(fn=cmd_pmc_pdfs)
 
     rt = sub.add_parser("review-tables", help="build a standalone HTML reviewer for a Europe PMC table run")
     rt.add_argument("--run", required=True, help="output folder of `rngdetect europepmc`")

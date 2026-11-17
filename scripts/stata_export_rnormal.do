@@ -7,8 +7,9 @@
 *
 * rnormal_<rng>.bin: for each seed in seeds.txt, `set seed s` then rnormal() for L
 * observations, float64 little endian, one seed after another.
-* runiform_check.csv: runiform() for the first 20 seeds under each generator, used to check
-* the export against rngdetect's reimplementation of mt64 and kiss32 (they must agree).
+* runiform_check.csv: runiform() for the first 20 seeds under each generator, for checking
+* the export by hand against rngdetect's reimplementation of mt64 and kiss32 (they must agree;
+* rngdetect does not read this file yet, there is no `stata-check` command).
 * Seed 123456789 is Stata's launch seed; `set seed 123456789` reproduces a fresh session.
 
 version 14

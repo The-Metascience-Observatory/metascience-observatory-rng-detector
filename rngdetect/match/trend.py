@@ -25,7 +25,6 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .. import config
 from ..index.lookup import StreamIndex
 from ..sources.model import Sequence
 from .affine import tolerance

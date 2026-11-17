@@ -1,4 +1,8 @@
-"""Follow running spreadsheet screens and add each newly positive article to the webapp review project.
+"""Follow running screens and add each newly positive article to the webapp review project.
+
+Sheet runs (`rngdetect pmc-sheets`), file-set runs over archive members (`rngdetect fileset`,
+--file-runs) and PMC PDF runs (`rngdetect pmc-pdfs`, --pdf-runs; the screened PDF is saved in the
+paper folder) are followed alike.
 
 Every --interval seconds this reads the hits of the --sheet-runs (`rngdetect pmc-sheets` run dirs; a
 run dir that does not exist yet is simply empty) and compares the hit count per PMCID with the state
@@ -21,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -35,15 +40,28 @@ def log(msg: str) -> None:
     print(f"{datetime.now().isoformat(timespec='seconds')} {msg}", flush=True)
 
 
-def hit_counts(run_dirs: list[Path]) -> dict[str, int]:
-    """PMCID -> number of distinct sheet hits across the runs (empty jsonl files are skipped cheaply)."""
+def hit_counts(run_dirs: list[Path], subdir: str = "sheets") -> dict[str, int]:
+    """PMCID -> number of distinct hits across the runs (empty jsonl files are skipped cheaply).
+    PDF and file-set runs ('pdfs', 'files') count only articles with a tier 1-2, non-jitter hit:
+    the others make no finding, so they are not exported."""
     from rngdetect.report.workbench import _load_sheet_hits
     live = []
     for rd in run_dirs:
-        d = rd / "sheets"
+        d = rd / subdir
         if d.is_dir() and any(f.stat().st_size for f in d.glob("*.jsonl")):
             live.append(rd)
-    return {p: len(hs) for p, hs in _load_sheet_hits(live).items()} if live else {}
+    if not live:
+        return {}
+    return {p: len(hs) for p, hs in _load_sheet_hits(live, subdir, min_tier_hit=subdir != "sheets").items()}
+
+
+def all_counts(a) -> dict[str, int]:
+    """Sheet, file-set and PDF hit counts per PMCID, summed (a change in any of them re-exports)."""
+    out: dict[str, int] = {}
+    for runs, sub in ((a.sheet_runs, "sheets"), (a.file_runs, "files"), (a.pdf_runs, "pdfs")):
+        for p, n in hit_counts([Path(r) for r in runs or []], sub).items():
+            out[p] = out.get(p, 0) + n
+    return out
 
 
 def unit_active(units: list[str]) -> bool:
@@ -64,7 +82,8 @@ def fetch_pdfs(papers: list[dict], project: Path) -> dict:
     from fetch_pmc_pdfs import fetch_one          # scripts/ is sys.path[0] when run as a script
     out = {"requested": 0, "installed": 0}
     for p in papers:
-        folder = project / p["slug"]
+        from rngdetect.report.workbench import find_paper_dir
+        folder = find_paper_dir(project, p["slug"])
         if not folder.is_dir() or any(folder.glob("*.pdf")):
             continue
         out["requested"] += 1
@@ -87,19 +106,54 @@ def export(changed: list[str], a) -> dict:
         ids = Path(f.name)
     try:
         return export_europepmc(Path(a.europepmc), Path(a.project), pmcids=ids,
-                                sheet_runs=[Path(r) for r in a.sheet_runs],
+                                sheet_runs=[Path(r) for r in a.sheet_runs or []],
+                                pdf_runs=[Path(r) for r in a.pdf_runs or []],
+                                file_runs=[Path(r) for r in a.file_runs or []],
                                 triage=Path(a.triage) if a.triage else None, jobs=a.jobs, push=not a.no_push,
+                                table_hits=not a.no_table_hits,
                                 report_path=Path(a.state).with_suffix(".last_export.json"),
                                 log=lambda m: log("  export: " + m))
     finally:
         ids.unlink()
 
 
+def save_state(path: Path, state: dict) -> None:
+    """Written to a temporary file and renamed, so a crash cannot leave half a state file."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(state, indent=1))
+    os.replace(tmp, path)
+
+
+def export_each(changed: list[str], a) -> tuple[dict, dict[str, str]]:
+    """Export `changed` in one call; if that fails, one article at a time, so a single bad article
+    cannot stop the others. Returns the combined report and {pmcid: error} for the ones that failed."""
+    try:
+        return export(changed, a), {}
+    except Exception as e:  # noqa: BLE001
+        log(f"  export of {len(changed)} article(s) failed ({type(e).__name__}: {e}); retrying one at a time")
+    rep = {"papers": [], "n_findings": 0, "pushed": None}
+    failed: dict[str, str] = {}
+    for p in changed:
+        try:
+            r = export([p], a)
+        except Exception as e:  # noqa: BLE001
+            failed[p] = f"{type(e).__name__}: {e}"[:300]
+            log(f"  export of {p} failed: {failed[p]}")
+            continue
+        rep["papers"] += r["papers"]
+        rep["n_findings"] += r["n_findings"]
+        if r.get("pushed"):
+            rep["pushed"] = {"runs": ((rep["pushed"] or {}).get("runs") or 0) + (r["pushed"].get("runs") or 0)}
+    return rep, failed
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("project")
     ap.add_argument("--europepmc", required=True, help="phase 1 table run (its manifests locate article XML)")
-    ap.add_argument("--sheet-runs", nargs="+", required=True)
+    ap.add_argument("--sheet-runs", nargs="*", default=[])
+    ap.add_argument("--file-runs", nargs="*", default=[], help="`rngdetect fileset` runs (archive members)")
+    ap.add_argument("--pdf-runs", nargs="*", default=[], help="`rngdetect pmc-pdfs` runs (PDF kept in the paper folder)")
     ap.add_argument("--triage")
     ap.add_argument("--state", required=True)
     ap.add_argument("--interval", type=int, default=600)
@@ -107,6 +161,8 @@ def main() -> None:
     ap.add_argument("--follow", nargs="*", default=[])
     ap.add_argument("--fetch-pdfs", action="store_true")
     ap.add_argument("--no-push", action="store_true")
+    ap.add_argument("--no-table-hits", action="store_true",
+                    help="leave the table run's own hits out: for the PDF project (rng_europepmc_screen_pdfs)")
     ap.add_argument("--init", action="store_true")
     a = ap.parse_args()
     state_p = Path(a.state)
@@ -114,20 +170,23 @@ def main() -> None:
     state = json.loads(state_p.read_text()) if state_p.exists() else {}
     state.setdefault("exported", {})
     state.setdefault("not_exported", {})      # no article XML found; retried only if its hits change
+    state.setdefault("failed", {})            # the export raised: {pmcid: {"n": hits, "error": ...}}; retried likewise
     if a.init:
-        state["exported"] = hit_counts([Path(r) for r in a.sheet_runs])
-        state_p.write_text(json.dumps(state, indent=1))
+        state["exported"] = all_counts(a)
+        save_state(state_p, state)
         log(f"init: {len(state['exported'])} article(s) recorded as already exported")
         return
-    log(f"following {', '.join(a.sheet_runs)} -> {a.project}; {len(state['exported'])} article(s) already exported")
+    log(f"following {', '.join(a.sheet_runs + a.file_runs + a.pdf_runs)} -> {a.project}; "
+        f"{len(state['exported'])} article(s) already exported")
     while True:
         last = bool(a.follow) and not unit_active(a.follow)
-        counts = hit_counts([Path(r) for r in a.sheet_runs])
+        counts = all_counts(a)
         changed = sorted(p for p, n in counts.items()
-                         if state["exported"].get(p) != n and state["not_exported"].get(p) != n)
+                         if state["exported"].get(p) != n and state["not_exported"].get(p) != n
+                         and state["failed"].get(p, {}).get("n") != n)
         if changed:
             log(f"{len(changed)} article(s) with new hits: {', '.join(changed[:20])}")
-            rep = export(changed, a)
+            rep, failed = export_each(changed, a)
             exported = {p["pmcid"]: p for p in rep["papers"]}
             pdfs = fetch_pdfs(list(exported.values()), Path(a.project)) if a.fetch_pdfs else None
             now = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -138,15 +197,18 @@ def main() -> None:
                         e = exported[p]
                         f.write(json.dumps({"at": now, "pmcid": p, "slug": e["slug"], "doi": e["doi"],
                                             "n_findings": e["n_findings"], "n_sheet_hits": counts[p]}) + "\n")
-            state_p.write_text(json.dumps(state, indent=1))
-            missing = [p for p in changed if p not in exported]
+                        state["failed"].pop(p, None)
+            for p, err in failed.items():
+                state["failed"][p] = {"n": counts[p], "error": err}
+            missing = [p for p in changed if p not in exported and p not in failed]
             for p in missing:
                 state["not_exported"][p] = counts[p]
-            state_p.write_text(json.dumps(state, indent=1))
+            save_state(state_p, state)
             log(f"added/updated {len(exported)} paper(s), {rep['n_findings']} finding(s)"
                 + (f"; pushed {rep['pushed'].get('runs')} run(s)" if rep.get("pushed") else "")
                 + (f"; PDFs {pdfs['installed']}/{pdfs['requested']}" if pdfs else "")
-                + (f"; NOT EXPORTED (no article XML found): {', '.join(missing)}" if missing else ""))
+                + (f"; NOT EXPORTED (no article XML found): {', '.join(missing)}" if missing else "")
+                + (f"; FAILED (see the lines above; retried when their hits change): {', '.join(failed)}" if failed else ""))
         if last:
             log("followed units finished; final pass done")
             return

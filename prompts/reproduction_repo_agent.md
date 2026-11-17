@@ -92,9 +92,12 @@ The findings and the kit are leads, not results. They can be incomplete:
 - **The detector.** The rngdetect repository is at
   `/home/dan/Dropbox/AAA_METASCIENCE_OBSERVATORY/AA_forensic_metascience/metascience-observatory-rng-detector`.
   - `python -m rngdetect.cli screen <file.csv> --gpu --deep --jobs 1 --out <dir>` screens any CSV
-    you build against every indexed generator and seed. Use it on columns or row blocks the
-    findings did not cover. The GPU is shared, so use `--jobs 1`.
-  - **Generator names** look like `family:distribution[:alignment][:wN]`.
+    you build against every generator and seed of the main index. Use it on columns or row
+    blocks the findings did not cover. The GPU is shared, so use `--jobs 1`. VBA and the Excel
+    Analysis ToolPak are in separate indexes: for those findings add
+    `--index ~/.cache/rngdetect/index_vba` (or `index_atp`).
+  - **Generator names** look like `generator:distribution[:variant][:alignment][:wN]`, for example
+    `stata_mt64:normal:invnormal` or `numpy_legacy:normal:odd:w1`.
     - `from rngdetect.generators import SPEC_BY_NAME, generate;
       generate(SPEC_BY_NAME[name], seed, length)` returns the exact stream behind a finding.
     - The per-family modules in `rngdetect/generators/` say what each name means. For
@@ -113,13 +116,13 @@ The findings and the kit are leads, not results. They can be incomplete:
   `RandomState(5489).get_state()[1]`, then a final line `1`. Use
   `rand('state', load('mt19937_seed5489_state.txt'))`. An existing repo already contains this file.
 - **Worked examples.** Copy their structure and tone:
-  - `.../rng_europepmc_screen/10.1155--2014--198015/PMC4106113-liver-volumes/` (table, MATLAB,
+  - `.../rng_europepmc_screen/10.1155--2014--198015/BioMed-Research-International-2014-PMC4106113-10.1155--2014--198015-liver-volumes/` (table, MATLAB,
     derived columns, an earlier dissertation version);
-  - `.../10.1371--journal.pone.0331271/PMC13274890-goats/` (whole dataset, NumPy normal and
+  - `.../10.1371--journal.pone.0331271/PLOS-One-2026-PMC13274890-10.1371--journal.pone.0331271-goats/` (whole dataset, NumPy normal and
     choice, an R replay);
-  - `.../10.1038--s41467-023-43066-9/PMC10636191-striatal-latencies/` (source data plotted in a
+  - `.../10.1038--s41467-023-43066-9/Nature-Communications-2023-PMC10636191-10.1038--s41467-023-43066-9-striatal-latencies/` (source data plotted in a
     figure, statistical tests rechecked);
-  - `.../10.1371--journal.pbio.3003092/PMC12002635-zona-incerta-source-data/` (generated cells
+  - `.../10.1371--journal.pbio.3003092/PLOS-Biology-2025-PMC12002635-10.1371--journal.pbio.3003092-zona-incerta-source-data/` (generated cells
     that do not match the published figure).
 
 ## Rules
@@ -218,8 +221,20 @@ category with its section, and, for a repo, its path.
 ## Step 3: build the repo
 
 **Location and name.** The repo lives at `{PAPER_FOLDER}/<repo-name>/`. The name is
-`PMC<id>-<short-topic>`, lowercase with hyphens and at most 5 topic words. Examples:
-`PMC4106113-liver-volumes`, `PMC10636191-striatal-latencies`. **One repo per paper**: every
+`<Journal>-<year>-PMC<id>-<paper folder>-<short-topic>`, at most 100 characters:
+- `<Journal>`: the journal's full name from `metadata.json` (`journal`), with `-` for spaces
+  and punctuation, `&` as `and`, apostrophes dropped, and without a trailing place qualifier
+  such as "(Basel, Switzerland)" or abbreviation such as ": MCP". For example
+  `Scientific-Reports`, `PLOS-One`, `Nature-Communications`, `Journal-of-Proteome-Research`.
+  If that makes the name longer than 100 characters, use the article XML's NLM abbreviation
+  (`<journal-id journal-id-type="nlm-ta">`, place qualifier dropped) the same way, for example
+  `Int-J-Environ-Res-Public-Health`; if it is still too long, drop topic words from the end.
+- `<year>`: `year` from `metadata.json`.
+- `<paper folder>`: the paper folder's own name, the DOI with `/` written as `--`.
+- `<short-topic>`: lowercase with hyphens, at most 5 neutral topic words.
+
+Examples: `BioMed-Research-International-2014-PMC4106113-10.1155--2014--198015-liver-volumes`,
+`Nature-Communications-2023-PMC10636191-10.1038--s41467-023-43066-9-striatal-latencies`. **One repo per paper**: every
 finding for this paper goes in it, and the README explains every one.
 
 **Files:**

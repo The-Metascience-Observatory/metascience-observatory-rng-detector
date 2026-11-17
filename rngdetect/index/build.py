@@ -1,6 +1,6 @@
 """Build the stream index: raw streams memmap + one sorted fingerprint shard per stream spec.
 
-Sharding keeps peak memory to one spec's fingerprints (~1/20 of the total) and lets a new
+Sharding keeps peak memory to one spec's fingerprints (one of 29 shards in the main index) and lets a new
 generator be added by building one more shard.
 """
 
@@ -40,7 +40,6 @@ def _streams_for_spec(spec: StreamSpec, seeds: list[int], length: int, jobs: int
 def _fingerprints(block: np.ndarray, fp_length: int, min_span: float, row0: int, rows_per_part: int = 128):
     """Keys, stream ids and positions for every valid 4-window of each row, processed in row chunks."""
     keys, ids, pos = [], [], []
-    W = fp_length - 3
     for r0 in range(0, block.shape[0], rows_per_part):
         b = block[r0:r0 + rows_per_part, :fp_length]
         d = b[:, 3:] - b[:, :-3]
@@ -76,6 +75,9 @@ def build_index(out_dir: Path | None = None, seeds: list[int] | None = None,
     t0 = time.time()
     for k, (spec, ok_seeds) in enumerate(plan):
         log(f"[{time.time()-t0:6.1f}s] {spec.name}: {len(ok_seeds)} seeds x {raw_length}")
+        if not ok_seeds:               # e.g. decoy seeds are all above a generator's largest seed
+            log("  skipped: no seed in this generator's range")
+            continue
         try:
             block = _streams_for_spec(spec, ok_seeds, raw_length, jobs)
         except RuntimeError as e:  # e.g. R missing

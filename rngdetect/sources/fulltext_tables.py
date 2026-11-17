@@ -6,7 +6,7 @@ column/row rules are the same as in the Europe PMC corpus screen.
 
 - XML: every JATS `<table-wrap>`, plus any `<table>` outside one (Elsevier `ce:table` with
   CALS `tgroup/row/entry`, which `jats_tables._grid` already reads).
-- HTML: every `<table>`; caption from `<caption>` or the nearest preceding heading-like text.
+- HTML: every `<table>`; caption from `<caption>`.
 - PDF: numeric columns rebuilt from the page's words (`pdf_numeric_columns`). PyMuPDF's
   `find_tables` was tried first and dropped: its "lines" strategy needs ruled tables (most
   journal tables have only three horizontal rules) and its "text" strategy turned whole pages,

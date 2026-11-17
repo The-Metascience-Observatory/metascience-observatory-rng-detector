@@ -285,3 +285,15 @@ def test_paper_folder_xml_is_written_repaired(tmp_path):
     text = facts["xml"].read_text(encoding="utf-8")
     assert "TSS (°Brix)" in text and "13.1±0.12" in text and "Â" not in text
     ET.fromstring(text.encode("utf-8"))
+
+
+def test_find_paper_dir_follows_papers_moved_into_a_group(tmp_path):
+    from rngdetect.report.workbench import find_paper_dir
+    proj = tmp_path / "proj"
+    (proj / "likely_innocent" / "10.1--moved").mkdir(parents=True)
+    (proj / "10.1--top").mkdir()
+    assert find_paper_dir(proj, "10.1--top") == proj / "10.1--top"
+    assert find_paper_dir(proj, "10.1--moved") == proj / "likely_innocent" / "10.1--moved"
+    (proj / "10.1--moved").symlink_to(proj / "likely_innocent" / "10.1--moved")    # temporary link at the old path
+    assert find_paper_dir(proj, "10.1--moved") == (proj / "likely_innocent" / "10.1--moved").resolve()
+    assert find_paper_dir(proj, "10.1--new") == proj / "10.1--new"

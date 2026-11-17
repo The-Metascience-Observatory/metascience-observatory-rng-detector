@@ -63,8 +63,9 @@ def code(spec, seed, mp, n):
         return ", then ".join(pre + [call]), "—"
     if fam == "r_mt":
         pre = [f"`set.seed({seed})`"] + (["`runif(1)`"] if odd else [])
-        call = (f"`runif({n}, {a}, {hi})`" if dist == "uniform" else f"`rnorm({n}, {a}, {b})`" if not neg
-                else f"`{a} + {b} * rnorm({n})`")
+        # a negative scale is written a + b * draw: runif(n, a, a + b) with b < 0 gives NaN in R
+        call = ((f"`runif({n}, {a}, {hi})`" if not neg else f"`{a} + {b} * runif({n})`") if dist == "uniform"
+                else f"`rnorm({n}, {a}, {b})`" if not neg else f"`{a} + {b} * rnorm({n})`")
         return "— (R's generator)", "R: " + ", then ".join(pre + [call])
     return f"`{spec}`, seed {seed}, value = `{a} + {b} * draw`", "—"
 
@@ -153,7 +154,7 @@ def patch_readme(text, sec, kitdir):
     else:   # fenced block: insert before its closing fence
         fences = [i for i, l in enumerate(tl[:14]) if l.startswith("```")]
         tl[fences[1]:fences[1]] = [l.strip() for l in run_lines(kitdir)]
-    return head + "\n## Files\n" + "\n".join(bl) + "\n\n## Run\n" + "\n".join(tl) + ("\n" if not tail.endswith("\n") or True else "")
+    return head + "\n## Files\n" + "\n".join(bl) + "\n\n## Run\n" + "\n".join(tl) + "\n"
 
 
 PAPER = Path(sys.argv[sys.argv.index("--paper") + 1]).resolve() if "--paper" in sys.argv else None
@@ -165,6 +166,9 @@ for git in gits:
     repo, paper = git.parent, git.parent.parent
     src = paper / "forensic_review_rng" / "replay"
     dst = repo / KIT
+    if not src.is_dir():               # checked before the repo's existing kit is removed
+        print(f"{repo.name}: no kit at {src}; skipped")
+        continue
     if DRY:
         tmp = Path(sys.argv[sys.argv.index("--dry") + 1]) / repo.name
         shutil.rmtree(tmp, ignore_errors=True)
@@ -174,16 +178,17 @@ for git in gits:
     shutil.copytree(src, dst)
     results, summary = {}, []
     if (dst / "replay.py").exists():
-        rc, last = run([sys.executable, "-I", "replay.py"], dst)
-        out = subprocess.run([sys.executable, "-I", "replay.py"], cwd=dst, capture_output=True, text=True).stdout
+        p = subprocess.run([sys.executable, "-I", "replay.py"], cwd=dst, capture_output=True, text=True, timeout=900)
+        out = p.stdout
+        rc, last = p.returncode, (out.strip().splitlines() or [""])[-1]
         for m in re.finditer(r"^(F\d+B\d+): (\d+) of \d+ claimed", out, re.M):
             results[m.group(1)] = int(m.group(2))
         summary.append(("python", rc, last))
     if (dst / "replay.R").exists():
-        out = subprocess.run(["Rscript", "replay.R"], cwd=dst, capture_output=True, text=True)
+        out = subprocess.run(["Rscript", "replay.R"], cwd=dst, capture_output=True, text=True, timeout=900)
         for m in re.finditer(r"^(F\d+B\d+): (\d+) of \d+ claimed", out.stdout, re.M):
             results[m.group(1)] = int(m.group(2))
-        summary.append(("R", out.returncode, out.stdout.strip().splitlines()[-1]))
+        summary.append(("R", out.returncode, (out.stdout.strip().splitlines() or [""])[-1]))
     if (dst / "replay.m").exists():
         rc, last = run(["octave", "--no-gui", "--quiet", "replay.m"], dst)
         summary.append(("octave", rc, last))

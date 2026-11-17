@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 def index_dir() -> Path:
-    """Where the stream index lives. Outside the project tree by default (it is >1 GB)."""
+    """Where the stream index lives. Outside the project tree by default (the main index is about 12 GB)."""
     env = os.environ.get("RNGDETECT_INDEX")
     if env:
         return Path(env).expanduser()
@@ -31,7 +31,8 @@ ROW_SEQS_PER_FILE = 2_000
 MIN_POINTS = 8
 # Minimum number of agreeing fingerprint windows before a candidate is verified.
 MIN_SUPPORT = 3
-# Seeds given priority in the slow sorted matcher.
+# Seeds every pass covers without --deep: the order-free, coarse, trend (CPU) and paired scans are
+# limited to these unless --deep (or, for trend, --gpu) is given.
 SHORTLIST_SEEDS = [0, 1, 2, 3, 4, 5, 7, 10, 11, 12, 13, 42, 100, 123, 1234, 12345, 2020, 2021,
                    2022, 2023, 2024, 2025, 2026, 31415, 666, 777, 999, 1000, 9999, 4242,
                    5489,        # MT19937 default: MATLAB rng(0)/rng('default')/fresh session
@@ -39,17 +40,20 @@ SHORTLIST_SEEDS = [0, 1, 2, 3, 4, 5, 7, 10, 11, 12, 13, 42, 100, 123, 1234, 1234
 
 # Native generators per file type: a data file saved by a program was most likely made with that
 # program's own generator. `screen` runs an extra pass per file over only these streams, at every
-# seed and offset (as --deep does for all streams), so the search is smaller and the bar lower. The
-# pass is a second family of tests, so it pays one extra bit of margin (NATIVE_EXTRA_BITS). Every
-# file is still screened against every generator; this only adds sensitivity, it never removes a
-# check. Prefixes match stream-type names (rngdetect.generators.STREAM_SPECS); a file type whose
+# seed (order-free matching: every offset with --gpu or --deep, the first 4,000 draws otherwise), so
+# the search is smaller and the bar lower. The pass is a second family of tests, so it pays one
+# extra bit of margin (NATIVE_EXTRA_BITS). Every file is still screened against every generator. An
+# ordered hit here ends the search for that sequence; an order-free hit does not. Prefixes match stream-type names (rngdetect.generators.STREAM_SPECS); a file type whose
 # native generators are not in the loaded index (e.g. VBA under the main index) gets no extra pass.
 NATIVE_GENERATORS = {
     ".dta": ("stata_",),
     ".sav": ("spss_",), ".zsav": ("spss_",), ".por": ("spss_",),   # none indexed yet
     ".rds": ("r_mt",), ".rdata": ("r_mt",), ".rda": ("r_mt",),
     ".mat": ("matlab", "numpy_legacy:uniform"),                     # MATLAB rand = NumPy legacy uniform
-    ".npy": ("numpy_",), ".npz": ("numpy_",),
     ".xls": ("vba_", "atp_"), ".xlsx": ("vba_", "atp_"), ".xlsm": ("vba_", "atp_"), ".xlsb": ("vba_", "atp_"),
 }
 NATIVE_EXTRA_BITS = 1.0
+
+# Images above this are not decoded. The raster reader's working arrays take 30-40 bytes per pixel,
+# so a 100-megapixel scan cost a worker 3-4 GB. 50 MP covers a US-letter page scanned at 700 dpi.
+MAX_IMAGE_PIXELS = 50_000_000

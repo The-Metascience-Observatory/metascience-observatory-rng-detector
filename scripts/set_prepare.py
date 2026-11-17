@@ -1,4 +1,4 @@
-"""Prepare a folder of paper folders (an author set) for `rngdetect screen`.
+"""Prepare a folder of paper folders (an author set) for `rngdetect fileset` and `rngdetect screen`.
 
     python scripts/set_prepare.py PROJECT WORK_DIR
 
@@ -64,9 +64,27 @@ def _safe_member(name: str) -> bool:
 
 
 def extract_archive(arc: Path, dest: Path) -> tuple[str, int]:
-    """(status, members extracted). Never follows links; refuses unsafe member paths and huge archives."""
+    """(status, members extracted). Never follows links; refuses unsafe member paths and huge archives.
+    Members are written to `<dest>.partial` and the folder is renamed when the archive is done, so an
+    interrupted run is extracted again instead of being taken for complete; an archive over the size
+    limit leaves nothing behind to be screened."""
     if dest.exists() and any(dest.iterdir()):
         return "present", sum(1 for f in dest.rglob("*") if f.is_file())
+    import shutil
+    tmp = dest.with_name(dest.name + ".partial")
+    shutil.rmtree(tmp, ignore_errors=True)
+    status, n = _extract_into(arc, tmp)
+    if n and status != "too_big" and tmp.is_dir():
+        if dest.exists():
+            dest.rmdir()                      # empty, checked above
+        tmp.rename(dest)
+    else:
+        shutil.rmtree(tmp, ignore_errors=True)
+        n = 0
+    return status, n
+
+
+def _extract_into(arc: Path, dest: Path) -> tuple[str, int]:
     suf = arc.suffix.lower()
     if suf == ".zip":
         try:

@@ -39,7 +39,8 @@ def adapters_for(path: str | Path) -> list[Callable[[str], list[Sequence]]]:
     if suf in _TABULAR:
         from .. import config
         from . import tabular
-        return [lambda p: tabular.extract(p, max_rows=config.SHEET_MAX_ROWS, max_row_seqs=config.ROW_SEQS_PER_FILE)]
+        return [lambda p, raise_errors=False: tabular.extract(
+            p, max_rows=config.SHEET_MAX_ROWS, max_row_seqs=config.ROW_SEQS_PER_FILE, raise_errors=raise_errors)]
     if suf in _XML:
         from . import fulltext_tables
         return [fulltext_tables.extract_xml]
@@ -55,8 +56,11 @@ def adapters_for(path: str | Path) -> list[Callable[[str], list[Sequence]]]:
     return []
 
 
-def extract(path: str | Path) -> list[Sequence]:
+def extract(path: str | Path, raise_errors: bool = False) -> list[Sequence]:
+    """`raise_errors`: let a file the tabular or Word reader cannot open raise instead of giving no
+    sequences (archive.py records such members as 'reader failed')."""
     out: list[Sequence] = []
+    suf = Path(path).suffix.lower()
     for fn in adapters_for(path):
-        out.extend(fn(str(path)))
+        out.extend(fn(str(path), raise_errors=True) if raise_errors and suf in _TABULAR | _DOCX else fn(str(path)))
     return out

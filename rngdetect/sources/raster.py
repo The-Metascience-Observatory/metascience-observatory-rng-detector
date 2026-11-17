@@ -83,6 +83,7 @@ RING_MIN_BG: float | None = None
 #: (locator, reason) of images skipped by the canvas gate since the last reset; screen_file
 #: resets it per file and records it, so coverage can say how many were skipped and why.
 SKIPPED: list[tuple[str, str]] = []
+MAX_IMAGE_PIXELS = config.MAX_IMAGE_PIXELS
 
 
 def _is_text_word(t: str) -> bool:
@@ -392,6 +393,9 @@ def extract_array(img: np.ndarray, kind: str, file: str, locator: str, ocr: bool
     h, w = img.shape[:2]
     if h < 50 or w < 50:
         return []
+    if h * w > MAX_IMAGE_PIXELS:
+        SKIPPED.append((locator, "too_many_pixels"))
+        return []
     bg = _background_colour(img)
     if luminance(bg) < DARK_BG_MAX_LUMA:
         SKIPPED.append((locator, "dark_background"))
@@ -498,8 +502,31 @@ def extract_array(img: np.ndarray, kind: str, file: str, locator: str, ocr: bool
     return out
 
 
+def _pil_size(path: str) -> tuple[int, int] | None:
+    """(width, height) from the file header, without decoding the image."""
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            return im.size
+    except Exception:  # noqa: BLE001 -- no Pillow, or a format it does not know
+        return None
+
+
 def extract(path: str | Path) -> list[Sequence]:
-    img = cv2.imread(str(path), cv2.IMREAD_COLOR)
-    if img is None:
+    path = str(path)
+    size = _pil_size(path)
+    if size is not None and size[0] * size[1] > MAX_IMAGE_PIXELS:
+        SKIPPED.append(("", "too_many_pixels"))
         return []
-    return extract_array(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), "raster", str(path), "")
+    img = cv2.imread(path, cv2.IMREAD_COLOR)
+    if img is None:
+        # OpenCV has no GIF reader (and lacks some TIFF variants): first frame through Pillow
+        try:
+            from PIL import Image
+            with Image.open(path) as im:
+                rgb = np.asarray(im.convert("RGB"))
+        except Exception:  # noqa: BLE001
+            SKIPPED.append(("", "unreadable_image"))
+            return []
+        return extract_array(rgb, "raster", path, "")
+    return extract_array(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), "raster", path, "")

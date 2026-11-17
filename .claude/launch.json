@@ -4,8 +4,24 @@
     {
       "name": "reviewer",
       "runtimeExecutable": "python3",
-      "runtimeArgs": ["-m", "http.server", "8765", "--bind", "127.0.0.1", "--directory", "runs"],
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8765",
+        "--bind",
+        "127.0.0.1",
+        "--directory",
+        "runs"
+      ],
       "port": 8765
+    },
+    {
+      "name": "findings-site",
+      "runtimeExecutable": "/home/dan/.nvm/versions/node/v22.23.1/bin/node",
+      "runtimeArgs": [
+        "/home/dan/Dropbox/AAA_METASCIENCE_OBSERVATORY/website/scaling-forensic-metascience/scripts/serve-out.mjs"
+      ],
+      "port": 3211
     }
   ]
 }

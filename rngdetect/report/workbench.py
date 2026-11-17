@@ -342,6 +342,8 @@ def _sheet_block_cells(hit: dict, path: Path) -> tuple[list[tuple[int, int]], bo
         for r, c, v in picked:
             got = _cell_float(raw.get((r, c)))
             if not (np.isfinite(got) and abs(got - v) <= 1e-9 * max(1.0, abs(v))):
+                got = _cell_float(raw.get((r, c)), dec_comma=True)       # `1,234` in a decimal-comma column
+            if not (np.isfinite(got) and abs(got - v) <= 1e-9 * max(1.0, abs(v))):
                 exact = False
                 break
     else:
@@ -405,7 +407,7 @@ def _figure_row(hits: list[dict], file: Path, version: str, code_sha: str) -> di
     blocks = _blocks(hits)
     best = blocks[0]
     gen_base = best["generator"].split(":")[0]
-    lang, call = _GEN_PHRASE.get(gen_base, (gen_base, f"seed {{s}}"))
+    lang, call = _GEN_PHRASE.get(gen_base, (gen_base, "seed {s}"))
     seed_call = call.format(s=best["seed"])
     n_values = sum(b["n"] for b in blocks if b["role_hint"] != "jitter")
     ordered = any(b["kind"] in ("ordered", "trend") for b in blocks)
@@ -469,8 +471,9 @@ def _figure_row(hits: list[dict], file: Path, version: str, code_sha: str) -> di
                      "replay": replay_script(blocks)},
         "anchors": [anchor] if anchor else [],
         "notes": (f"Reproduce with: rngdetect screen '{file.name}' (rngdetect {version}, "
-                  f"code {code_sha}). The replay in `computed.replay` regenerates the matched "
-                  "values; `computed.blocks` lists every matched block."),
+                  f"code {code_sha}). `computed.replay` outlines the generating "
+                  "calls (the replay kit regenerates the values exactly); `computed.blocks` lists every "
+                  "matched block."),
         "reproduction_kind": "no_command_applies",
     }
     if problem:
@@ -700,10 +703,13 @@ def export(run_dir: Path, project: Path, *, push: bool = False, dry_run: bool = 
     return report
 
 
-def push_docs(docs: list[tuple[Path, dict, dict]], *, log=print, reviews: bool = True) -> dict:
+def push_docs(docs: list[tuple[Path, dict, dict]], *, log=print, reviews: bool = True,
+              corpus: str | None = None) -> dict:
     """Push exactly these runs (not every run of each paper) to the local findings database,
     then each paper's `review.json` verdicts (`db_push.push_reviews`: append-only, run-scoped;
-    a bucket naming a run the database does not know is reported as unmatched, never dropped)."""
+    a bucket naming a run the database does not know is reported as unmatched, never dropped).
+    `corpus` names the corpus for every paper; without it the toolkit derives it from each paper's
+    parent folder, which is wrong for a paper moved into a group folder (`likely_innocent/<slug>`)."""
     from forensic_metascience_ai_toolkit import db_push
     conn = db_push._connect(None)          # refuses any non-local host
     n = 0
@@ -712,7 +718,7 @@ def push_docs(docs: list[tuple[Path, dict, dict]], *, log=print, reviews: bool =
     try:
         for i, (paper_dir, doc, meta) in enumerate(docs, 1):
             try:
-                rec = db_push.push_run(conn, doc, meta, paper_dir, db_push._corpus_of(paper_dir),
+                rec = db_push.push_run(conn, doc, meta, paper_dir, corpus or db_push._corpus_of(paper_dir),
                                        run_name=RUN_DIR_NAME)
                 if rec.get("review_orphans"):
                     orphans[paper_dir.name] = rec["review_orphans"]
@@ -928,9 +934,9 @@ def _table_row(hits: list[dict], file: Path, version: str, code_sha: str) -> dic
                      "table_grid": _table_grid(det, best, hit_cells_by_block, placed, unplaced)},
         "anchors": anchors,
         "notes": (f"Found by `rngdetect europepmc` over shard {ctx.get('shard')} (rngdetect {version}, "
-                  f"code {code_sha}); the article XML beside this run is the screened source. The replay "
-                  "in `computed.replay` regenerates the matched values; `computed.blocks` lists every "
-                  "matched block and `computed.table_grid` the table with the hit cells."),
+                  f"code {code_sha}); the article XML beside this run is the screened source. "
+                  "`computed.replay` outlines the generating calls (the replay kit regenerates the values "
+                  "exactly); `computed.blocks` lists every matched block and `computed.table_grid` the table with the hit cells."),
         "reproduction_kind": "no_command_applies",
     }
     if problem:
@@ -953,7 +959,24 @@ def _doi_of_article(root) -> str | None:
     return None
 
 
-def write_paper_folder(project: Path, pmcid: str, xml: bytes, *, shard: str) -> tuple[Path, dict]:
+def find_paper_dir(project: Path, slug: str) -> Path:
+    """Where paper `slug` lives in `project`: `<project>/<slug>` (or the folder a symlink there points
+    to), else an existing `<project>/<group>/<slug>` one level down (papers moved into a group such as
+    `likely_innocent/`), else `<project>/<slug>` for a new paper. So a re-export never recreates a
+    moved paper at the top level."""
+    top = Path(project) / slug
+    if top.exists():
+        return top.resolve() if top.is_symlink() else top
+    groups = Path(project).iterdir() if Path(project).is_dir() else ()
+    for group in sorted(p for p in groups if p.is_dir() and not p.name.startswith(".")):
+        cand = group / slug
+        if cand.is_dir() and not cand.is_symlink():
+            return cand
+    return top
+
+
+def write_paper_folder(project: Path, pmcid: str, xml: bytes, *, shard: str,
+                       source: str | None = None) -> tuple[Path, dict]:
     """Create `<project>/<slug>/` for one Europe PMC article the toolkit's way: slug is the
     DOI's directory name when the front matter has a DOI, else the lower-cased PMCID; the
     article is `<slug>/<slug>.xml` (what `jats.find_xml` prefers); `metadata.json` comes from
@@ -969,7 +992,7 @@ def write_paper_folder(project: Path, pmcid: str, xml: bytes, *, shard: str) -> 
     info = extract_article(root, shard)
     doi = _doi_of_article(root)
     slug = paper_ids.doi_dirname(doi) if doi else pmcid.lower()
-    paper_dir = Path(project) / slug
+    paper_dir = find_paper_dir(Path(project), slug)
     paper_dir.mkdir(parents=True, exist_ok=True)
     xml_path = paper_dir / f"{slug}.xml"
     tmp = xml_path.with_suffix(".xml.tmp")
@@ -983,7 +1006,7 @@ def write_paper_folder(project: Path, pmcid: str, xml: bytes, *, shard: str) -> 
         raise RuntimeError(f"{paper_dir}: find_xml returned {found}, expected {xml_path}")
     pdf = next((l["href"] for l in info.links if l.get("kind") == "pdf"), None)
     _write_json(paper_dir / f"{slug}.provenance.json",
-                {"source": EPMC_SOURCE, "shard": shard, "pmcid": pmcid, "pmcid_ver": info.pmcid_ver,
+                {"source": source or EPMC_SOURCE, "shard": shard, "pmcid": pmcid, "pmcid_ver": info.pmcid_ver,
                  "pdf_href": pdf, "year": info.year})
     meta = paper_metadata.ensure_metadata(paper_dir, network=False)
     if not (paper_dir / "metadata.json").exists():
@@ -1067,12 +1090,19 @@ def _shard_done_time(run_dir: Path, shard: str) -> str | None:
         return None
 
 
-def _load_sheet_hits(run_dirs: list[Path]) -> dict[str, list[dict]]:
-    """pmcid -> spreadsheet hits (each with its run dir), duplicates across runs dropped."""
+def _pmc_key(p: str | None) -> str:
+    """PMCID without its version ('PMC123.2' -> 'PMC123'): runs differ in which form they record."""
+    return str(p or "").strip().upper().split(".")[0]
+
+
+def _load_sheet_hits(run_dirs: list[Path], subdir: str = "sheets", min_tier_hit: bool = False) -> dict[str, list[dict]]:
+    """pmcid -> hits of `rngdetect pmc-sheets` runs (`subdir` 'sheets'), file sets ('files') or PMC PDF
+    runs ('pdfs'), each hit with its run dir, duplicates across runs dropped. `min_tier_hit`: keep only
+    articles with at least one tier 1-2 hit that is not plot jitter (the ones that make findings)."""
     out: dict[str, list[dict]] = defaultdict(list)
     seen = set()
     for rd in run_dirs:
-        for f in sorted((rd / "sheets").glob("*.jsonl")):
+        for f in sorted((rd / subdir).glob("*.jsonl")):
             for line in f.open():
                 if not line.strip():
                     continue
@@ -1084,7 +1114,11 @@ def _load_sheet_hits(run_dirs: list[Path]) -> dict[str, list[dict]]:
                     continue
                 seen.add(key)
                 h["_run_dir"] = str(rd)
-                out[ctx["pmcid"]].append(h)
+                h["_subdir"] = subdir
+                out[_pmc_key(ctx.get("pmcid") or ctx.get("paper"))].append(h)
+    if min_tier_hit:
+        out = {p: hs for p, hs in out.items()
+               if any(h["tier"] <= 2 and h.get("role_hint") != "jitter" for h in hs)}
     return dict(out)
 
 
@@ -1102,22 +1136,98 @@ def _sheet_results(paper_dir: Path, hits: list[dict]) -> list[dict]:
         dst.parent.mkdir(exist_ok=True)
         if not dst.exists() or dst.stat().st_size != src_p.stat().st_size:
             shutil.copy2(src_p, dst)
-        seqs, err = extract_isolated(dst, MAX_ROWS, 120)
+        from ..corpus.fileset import _extract as any_file     # .mat, .Rdata, .sav ... (archive file sets)
+        seqs, err = extract_isolated(dst, MAX_ROWS, 120,
+                                     extract_fn=any_file if hs[0].get("_subdir") == "files" else None)
         rd = Path(hs[0]["_run_dir"])
         run_info = json.loads((rd / "run.json").read_text())
         done = None
         try:
-            done = (rd / "sheets" / f"{hs[0]['context']['shard']}.done").read_text().strip() or None
+            done = (rd / hs[0].get("_subdir", "sheets") / f"{hs[0]['context']['shard']}.done").read_text().strip() or None
         except OSError:
             pass
         out.append({"file": str(dst),
-                    "hits": [{k: v for k, v in h.items() if k != "_run_dir"} | {"file": str(dst)} for h in hs],
+                    "hits": [{k: v for k, v in h.items() if k not in ("_run_dir", "_subdir")} | {"file": str(dst)} for h in hs],
                     "analysed_at": done or run_info.get("started_at"),
                     "sequence_stats": {"tabular": {"n_ge_8": len(seqs)}}, "n_sequences": len(seqs),
                     "provenance": run_info.get("provenance") or {},
                     "options": {k: run_info.get(k) for k in ("margin_bits", "gpu", "index", "n_streams", "max_rows")},
                     "error": err, "source": {"mirror_file": src}})
     return out
+
+
+BUCKET_SHARD = "pmc-oa-opendata"
+BUCKET_SOURCE = "pmc_oa_opendata"
+
+
+def _bucket_xml(pmcid_ver: str) -> bytes:
+    """Article XML from the PMC open-access bucket, MD5-checked (`corpus/pmc_pdfs`)."""
+    import hashlib
+    from ..corpus import pmc_pdfs
+    meta = pmc_pdfs._metadata(pmcid_ver, pmc_pdfs.MIRROR)
+    if not meta.get("xml_url"):
+        raise LookupError("open-access record without XML")
+    url, md5 = pmc_pdfs._s3_to_https(meta["xml_url"])
+    data = pmc_pdfs._get_retry(url, 120)
+    if md5 and hashlib.md5(data).hexdigest() != md5:
+        raise ValueError("XML MD5 mismatch")
+    return data
+
+
+def _pdf_results(paper_dir: Path, slug: str, hits: list[dict], log=print) -> list[dict]:
+    """One screening result per screened PDF (`rngdetect pmc-pdfs`), the PDF saved permanently in the
+    paper folder as `<slug>.pdf` with `<slug>.pdf_source.json` (scripts/fetch_pmc_pdfs.py's format).
+    An existing different PDF of the paper is left alone; the screened one is then `<slug>.pmc_oa.pdf`."""
+    import hashlib
+    import shutil
+    from datetime import datetime, timezone
+    from ..corpus import pmc_pdfs
+    if not hits:
+        return []
+    ctx = hits[0].get("context") or {}
+    rd = Path(hits[0]["_run_dir"])
+    pid, url, md5 = ctx.get("pmcid"), ctx.get("file"), ctx.get("pdf_md5")
+    src = rd / pmc_pdfs.HIT_PDFS / f"{pid}.pdf"
+    if not src.exists() or (md5 and hashlib.md5(src.read_bytes()).hexdigest() != md5):
+        src.parent.mkdir(parents=True, exist_ok=True)
+        data = pmc_pdfs._get_retry(url, 300)
+        if md5 and hashlib.md5(data).hexdigest() != md5:
+            raise ValueError(f"{pid}: the PDF at {url} no longer has the screened MD5")
+        tmp = src.with_suffix(".part")
+        tmp.write_bytes(data)
+        tmp.replace(src)
+    dst = paper_dir / f"{slug}.pdf"
+    if dst.exists() and hashlib.md5(dst.read_bytes()).hexdigest() != md5:
+        dst = paper_dir / f"{slug}.pmc_oa.pdf"
+    if not dst.exists():
+        tmp = dst.with_suffix(".pdf.part")
+        shutil.copyfile(src, tmp)
+        tmp.replace(dst)
+    _write_json(dst.with_suffix(".pdf_source.json") if dst.name == f"{slug}.pdf" else
+                paper_dir / f"{slug}.pmc_oa.pdf_source.json",
+                {"source": BUCKET_SOURCE, "pmcid": pid, "url": url, "md5": md5, "bytes": dst.stat().st_size,
+                 "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                 "screened_by": "rngdetect pmc-pdfs", "run": str(rd)})
+    run_info = json.loads((rd / "run.json").read_text())
+    done = None
+    try:
+        done = (rd / "pdfs" / f"{ctx.get('shard')}.done").read_text().strip() or None
+    except OSError:
+        pass
+    n_seqs = None
+    try:
+        st = json.loads((rd / "pdfs" / f"{ctx.get('shard')}.stats.json").read_text())
+        n_seqs = next((a.get("sequences") for a in st.get("per_article", []) if a.get("pmcid") == pid), None)
+    except (OSError, ValueError):
+        pass
+    return [{"file": str(dst),
+             "hits": [{k: v for k, v in h.items() if k not in ("_run_dir", "_subdir")} | {"file": str(dst)}
+                      for h in hits],
+             "analysed_at": done or run_info.get("started_at"),
+             "sequence_stats": {"pdf_vector": {"n_ge_8": n_seqs}}, "n_sequences": n_seqs,
+             "provenance": run_info.get("provenance") or {},
+             "options": {k: run_info.get(k) for k in ("margin_bits", "gpu", "index", "n_streams")},
+             "error": None, "source": {"url": url, "md5": md5}}]
 
 
 def _read_triage(path: Path) -> dict[str, dict]:
@@ -1139,7 +1249,9 @@ def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None
                      verdicts: Path | None = None, corpus: Path | None = None, jobs: int = 8,
                      push: bool = False, dry_run: bool = False, sheet_runs: list[Path] | None = None,
                      triage: Path | None = None, report_path: Path | None = None, log=print,
-                     replay_kits: bool = True, check_kits: bool = True) -> dict:
+                     replay_kits: bool = True, check_kits: bool = True,
+                     pdf_runs: list[Path] | None = None, file_runs: list[Path] | None = None,
+                     table_hits: bool = True) -> dict:
     """Paper folders and `forensic_review_rng/` runs for a `rngdetect europepmc` table run.
 
     Default: every article with a hit. `pmcids` restricts to (or, for articles without hits,
@@ -1152,6 +1264,13 @@ def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None
     and no table hit are found through `run_dir`'s manifests and created the same way.
     `triage`: the table review CSV (category, pmcid, note); each paper's category is added to its
     rows' notes as a preliminary triage, never as a review decision.
+    `pdf_runs`: `rngdetect pmc-pdfs` runs. Each article with a tier 1-2 (non-jitter) PDF hit gets its
+    screened PDF saved permanently as `<paper>/<slug>.pdf` (from `<run>/hit_pdfs/`, else fetched again
+    by URL and MD5) and figure findings anchored by page and box. `file_runs`: `rngdetect fileset`
+    runs over the archive members (same handling as sheet runs: files copied to `supplementary/`).
+    Articles not in the table corpus get their XML from the PMC open-access bucket.
+    `table_hits=False`: leave `run_dir`'s own table hits out (it is then only the article source), e.g.
+    for the separate PDF project `rng_europepmc_screen_pdfs`.
     `report_path`: where the export report goes (default `<run_dir>.workbench_export.json`).
     `replay_kits`: write `forensic_review_rng/replay/` (standalone replay code for every finding,
     `replay_kit.write_kit`); `check_kits` runs it and records the result in each finding."""
@@ -1160,18 +1279,28 @@ def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None
     run_dir, project = Path(run_dir), Path(project)
     run_info = json.loads((run_dir / "run.json").read_text())
     corpus = Path(corpus or run_info["corpus"])
-    hits = load_hits(run_dir)
+    hits = load_hits(run_dir) if table_hits else []
     by_art: dict[str, list[dict]] = defaultdict(list)
     for h in hits:
         by_art[h["context"]["pmcid"]].append(h)
     shard_of = {p: hs[0]["context"]["shard"] for p, hs in by_art.items()}
     sheet_hits = _load_sheet_hits([Path(r) for r in sheet_runs or []])
+    for p, hs in _load_sheet_hits([Path(r) for r in file_runs or []], "files", min_tier_hit=True).items():
+        sheet_hits.setdefault(p, []).extend(hs)
+    pdf_hits = _load_sheet_hits([Path(r) for r in pdf_runs or []], "pdfs", min_tier_hit=True)
     triage_of = _read_triage(Path(triage)) if triage else {}
-    requested = _read_pmcids(pmcids) if pmcids else sorted(set(by_art) | set(sheet_hits))
+    requested = (_read_pmcids(pmcids) if pmcids
+                 else sorted(set(by_art) | set(sheet_hits) | set(pdf_hits)))
     want = [p for p in requested]
     missing_shard = [p for p in want if p not in shard_of]
     if missing_shard:
         shard_of.update(_shards_of(run_dir, set(missing_shard)))
+    # not in the table corpus: the article XML comes from the PMC open-access bucket
+    ver_of = {p: (hs[0].get("context") or {}).get("pmcid") or (hs[0].get("context") or {}).get("paper")
+              for p, hs in list(sheet_hits.items()) + list(pdf_hits.items())}
+    from_bucket = sorted(p for p in want if p not in shard_of and p in ver_of)
+    for p in from_bucket:
+        shard_of[p] = BUCKET_SHARD
     unknown = sorted(p for p in want if p not in shard_of)
     want = [p for p in want if p in shard_of]
     by_shard: dict[str, list[str]] = defaultdict(list)
@@ -1179,7 +1308,12 @@ def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None
         by_shard[shard_of[p]].append(p)
     log(f"{len(hits)} hits in {len(by_art)} articles; exporting {len(want)} article(s) from "
         f"{len(by_shard)} shard(s)" + (f"; {len(unknown)} requested PMCID(s) unknown to the run" if unknown else ""))
-    articles = _extract_all(corpus, by_shard, jobs)
+    articles = _extract_all(corpus, {k: v for k, v in by_shard.items() if k != BUCKET_SHARD}, jobs)
+    for p in by_shard.get(BUCKET_SHARD, []):
+        try:
+            articles[p] = _bucket_xml(ver_of[p])
+        except Exception as e:  # noqa: BLE001  network or no XML: reported as not found
+            log(f"  {p}: no article XML from the bucket ({type(e).__name__}: {e})")
     not_in_shard = sorted(p for p in want if p not in articles)
     report = {"run_dir": str(run_dir), "project": str(project), "corpus": str(corpus), "n_hits": len(hits),
               "n_articles_with_hits": len(by_art), "n_requested": len(requested),
@@ -1190,7 +1324,9 @@ def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None
               "dry_run": dry_run, "sheet_runs": [str(r) for r in sheet_runs or []],
               "n_sheet_articles": len(sheet_hits), "n_sheet_hits": sum(len(v) for v in sheet_hits.values()),
               "n_sheet_files": 0, "n_sheet_findings": 0, "n_sheet_findings_cells_exact": 0,
-              "n_triage_notes": 0, "replay_kits": {}}
+              "n_triage_notes": 0, "replay_kits": {},
+              "pdf_runs": [str(r) for r in pdf_runs or []], "file_runs": [str(r) for r in file_runs or []],
+              "n_pdf_articles": len(pdf_hits), "n_pdf_findings": 0, "n_from_bucket": len(from_bucket)}
     started = run_info.get("started_at")
     from .replay_kit import write_kit
     options = {k: run_info.get(k) for k in ("margin_bits", "gpu", "jobs", "index", "n_streams", "corpus")}
@@ -1204,7 +1340,8 @@ def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None
             if xml is None:
                 continue
             shard = shard_of[pmcid]
-            paper_dir, facts = write_paper_folder(target, pmcid, xml, shard=shard)
+            paper_dir, facts = write_paper_folder(target, pmcid, xml, shard=shard,
+                                                  source=BUCKET_SOURCE if shard == BUCKET_SHARD else None)
             result = {"file": str(facts["xml"]),
                       "hits": [{**h, "file": str(facts["xml"])} for h in by_art.get(pmcid, [])],
                       "analysed_at": _shard_done_time(run_dir, shard) or started,
@@ -1212,8 +1349,9 @@ def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None
                       "inventory": {"tables": facts["n_tables"]}, "n_sequences": facts["n_sequences"],
                       "provenance": run_info.get("provenance") or {}, "options": options,
                       "error": facts["extract_error"]}
-            results = [result] + _sheet_results(paper_dir, sheet_hits.get(pmcid, []))
-            report["n_sheet_files"] += len(results) - 1
+            sheet_res = _sheet_results(paper_dir, sheet_hits.get(pmcid, []))
+            results = [result] + sheet_res + _pdf_results(paper_dir, facts["slug"], pdf_hits.get(pmcid, []), log=log)
+            report["n_sheet_files"] += len(sheet_res)
             doc, meta = build_document(paper_dir, results)
             if pmcid in triage_of:
                 _add_triage_note(doc, triage_of[pmcid])
@@ -1228,6 +1366,9 @@ def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None
             report["channel_states"][state] = report["channel_states"].get(state, 0) + 1
             placed = unplaced = table_only = no_table = 0
             for row in doc["findings"]:
+                if row["inputs"].get("page") is not None and "table_grid" not in row["computed"]:
+                    report["n_pdf_findings"] += 1
+                    continue
                 if "table_grid" not in row["computed"]:
                     report["n_sheet_findings"] += 1
                     report["n_sheet_findings_cells_exact"] += bool(row["inputs"].get("cells_exact"))
@@ -1247,6 +1388,7 @@ def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None
             report["papers"].append({"pmcid": pmcid, "slug": facts["slug"], "doi": facts["doi"],
                                      "n_findings": len(doc["findings"]), "n_hits": len(by_art.get(pmcid, [])),
                                      "n_sheet_hits": len(sheet_hits.get(pmcid, [])),
+                                     "n_pdf_hits": len(pdf_hits.get(pmcid, [])),
                                      "cells_placed": placed, "cells_unplaced": unplaced,
                                      "rows_table_only": table_only, "channel": state})
             out = paper_dir / RUN_DIR_NAME
@@ -1262,7 +1404,8 @@ def export_europepmc(run_dir: Path, project: Path, *, pmcids: Path | None = None
         if verdicts:
             report["verdicts"] = import_verdicts(Path(verdicts), by_pmcid, log=log)
         if push and not dry_run:
-            report["pushed"] = push_docs(docs, log=log)
+            # the project's name, also for papers find_paper_dir located in a group folder or behind a symlink
+            report["pushed"] = push_docs(docs, log=log, corpus=Path(project).resolve().name)
     finally:
         if scratch:
             scratch.cleanup()
@@ -1338,7 +1481,11 @@ def fill_replay_kits(project: Path, run_dir: Path, *, sheet_runs: list[Path] | N
         by_art[h["context"]["pmcid"]].append(h)
     sheet_hits = _load_sheet_hits([Path(r) for r in sheet_runs or []])
     report = {"n_papers": 0, "n_kits": 0, "all_reproduced": 0, "not_all_reproduced": [], "skipped": []}
-    for paper_dir in sorted(p for p in project.iterdir() if (p / RUN_DIR_NAME / "findings.v2.json").exists()):
+    # paper folders at the top level and one level down (papers moved into a group such as likely_innocent/)
+    tops = [p for p in sorted(project.iterdir()) if p.is_dir() and not p.name.startswith(".")]
+    cands = tops + [q for g in tops if not (g / RUN_DIR_NAME).exists() and not g.is_symlink()
+                    for q in sorted(g.iterdir()) if q.is_dir()]
+    for paper_dir in (p for p in cands if (p / RUN_DIR_NAME / "findings.v2.json").exists()):
         try:
             meta = json.loads((paper_dir / RUN_DIR_NAME / "run_meta.json").read_text())
         except (OSError, ValueError):

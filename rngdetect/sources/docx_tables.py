@@ -36,9 +36,18 @@ def grids(path: str | Path) -> list[Grid]:
     out: list[Grid] = []
     for k, t in enumerate(doc.tables[:MAX_TABLES], 1):
         cells: list[list[str]] = []
+        # python-docx returns a merged cell once per grid position it covers, so its text would be
+        # read again in every spanned row and column. Only the first position keeps the text. The
+        # elements are kept in `seen` so their ids stay unique while the table is read.
+        seen: dict[int, object] = {}
         for row in t.rows:
             try:
-                cells.append([" ".join(c.text.split()) for c in row.cells])
+                texts = []
+                for c in row.cells:
+                    first = id(c._tc) not in seen
+                    seen[id(c._tc)] = c._tc
+                    texts.append(" ".join(c.text.split()) if first else "")
+                cells.append(texts)
             except Exception:  # noqa: BLE001 -- a malformed row must not hide the rest of the table
                 continue
         if not cells:

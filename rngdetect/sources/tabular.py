@@ -4,6 +4,7 @@ files."""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import numpy as np
@@ -35,7 +36,11 @@ def _sniff(path: Path) -> str:
         head = fh.read(4096)
     if head[:4] == b"PK\x03\x04":
         return "xlsx"
-    if head[:8] == OLE2_MAGIC or head[:2] in BIFF_BOF:
+    if head[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return "text"                                       # UTF-16 text (Excel's "Unicode Text")
+    # a bare BIFF stream starts with a BOF record: id, then a 2-byte length of 4-16. The length check
+    # keeps UTF-16 text that starts with a tab (09 00) out of xlrd.
+    if head[:8] == OLE2_MAGIC or (head[:2] in BIFF_BOF and head[2:4] in (b"\x04\x00", b"\x06\x00", b"\x08\x00", b"\x10\x00")):
         return "xls"
     lead = head.lstrip(b"\xef\xbb\xbf \t\r\n").lower()
     if lead.startswith((b"<html", b"<!doctype html", b"<table")) or (lead.startswith(b"<") and b"<table" in head.lower()):
@@ -44,6 +49,15 @@ def _sniff(path: Path) -> str:
 
 
 def _decode(raw: bytes) -> str:
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16", errors="replace")
+    head = raw[:4096]
+    if len(head) >= 8 and b"\x00" in head:                   # UTF-16 without a BOM: every other byte is NUL
+        odd, even = head[1::2].count(0), head[0::2].count(0)
+        if odd > 0.4 * len(head) / 2 and even < 0.05 * len(head) / 2:
+            return raw.decode("utf-16-le", errors="replace")
+        if even > 0.4 * len(head) / 2 and odd < 0.05 * len(head) / 2:
+            return raw.decode("utf-16-be", errors="replace")
     for enc in ("utf-8-sig", "cp1252"):
         try:
             return raw.decode(enc)
@@ -52,17 +66,54 @@ def _decode(raw: bytes) -> str:
     return raw.decode("latin-1")
 
 
-def _cell_float(v) -> float:
+_MINUS = str.maketrans({c: "-" for c in "−‒–—﹣－"})
+_THOUSANDS = re.compile(r"[-+]?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[eE][-+]?\d+)?")
+# a comma that cannot be a thousands separator: `0,85`, `12,5`, `1,2345`
+_DEC_COMMA = re.compile(r"[-+]?(?:0,\d+|\d+,\d{1,2}|\d+,\d{4,})(?:[eE][-+]?\d+)?")
+_ANY_COMMA = re.compile(r"[-+]?\d+,\d+(?:[eE][-+]?\d+)?")
+
+
+def _clean(t: str) -> str:
+    t = t.strip().translate(_MINUS)
+    return t[:-1].rstrip() if t.endswith("%") else t
+
+
+def _cell_float(v, dec_comma: bool = False) -> float:
+    """A cell as a float, NaN when it is not one number. Text cells may use a unicode minus, a
+    trailing `%`, thousands separators (`1,234.5`) or a decimal comma (`0,85`). `1,234` is ambiguous:
+    it is 1234 unless `dec_comma` says the column uses decimal commas."""
     if isinstance(v, (int, float, np.integer, np.floating)) and not isinstance(v, bool):
         return float(v)
     if isinstance(v, str):
         t = v.strip()
         if 0 < len(t) <= 40:                     # long strings are never one number
+            t = _clean(t)
+            if "_" in t:                         # float() takes 1_000; a cell written so is not a number
+                return np.nan
+            if "," in t:
+                if _DEC_COMMA.fullmatch(t) or (dec_comma and _ANY_COMMA.fullmatch(t)):
+                    t = t.replace(",", ".")
+                elif _THOUSANDS.fullmatch(t):
+                    t = t.replace(",", "")
+                else:
+                    return np.nan
             try:
-                return float(t.replace(",", "") if t.count(",") and "." in t else t)
+                return float(t)
             except ValueError:
                 return np.nan
     return np.nan
+
+
+def _uses_decimal_comma(cells) -> bool:
+    """True when a column's text cells show a decimal comma (`0,85`) and none shows a decimal point."""
+    seen = False
+    for v in cells:
+        if isinstance(v, str) and len(v) <= 40:
+            if "," in v:
+                seen = seen or bool(_DEC_COMMA.fullmatch(_clean(v)))
+            elif "." in v and re.search(r"\d\.\d", v):
+                return False
+    return seen
 
 
 def _to_float(col: pd.Series) -> pd.Series:
@@ -71,7 +122,9 @@ def _to_float(col: pd.Series) -> pd.Series:
     if pd.api.types.is_numeric_dtype(col) and not pd.api.types.is_bool_dtype(col):
         # to_numpy with na_value also handles nullable integer columns (pd.NA), which astype rejects
         return pd.Series(col.to_numpy(dtype=np.float64, na_value=np.nan), index=col.index, dtype=np.float64)
-    return pd.Series([_cell_float(v) for v in col.to_numpy(dtype=object)], index=col.index, dtype=np.float64)
+    cells = col.to_numpy(dtype=object)
+    dc = _uses_decimal_comma(cells)
+    return pd.Series([_cell_float(v, dc) for v in cells], index=col.index, dtype=np.float64)
 
 
 def _read_text(path: Path, max_rows: int | None, sep_hint: str | None = None) -> dict[str, pd.DataFrame]:
@@ -79,8 +132,16 @@ def _read_text(path: Path, max_rows: int | None, sep_hint: str | None = None) ->
     (title lines, notes) are padded rather than dropped."""
     import csv
     import io
-    text = _decode(path.read_bytes())
-    lines = text.splitlines()
+    from itertools import islice
+    if max_rows is None:
+        raw = path.read_bytes()
+    else:
+        # Only the rows that will be used are read: a 1 GB file must not cost a worker several GB.
+        # (Binary lines end at a 0x0A byte, which also splits UTF-16 at its line ends; joining the
+        # pieces gives back the exact bytes.)
+        with open(path, "rb") as fh:
+            raw = b"".join(islice(fh, max_rows + 1))
+    lines = _decode(raw).splitlines()
     if max_rows is not None:
         lines = lines[:max_rows]
     sample = [l for l in lines[:50] if l.strip()]
@@ -88,10 +149,19 @@ def _read_text(path: Path, max_rows: int | None, sep_hint: str | None = None) ->
         return {}
     sep = sep_hint
     if sep is None:
-        counts = {c: sum(l.count(c) for l in sample) for c in ("\t", ",", ";", "|")}
-        sep, n = max(counts.items(), key=lambda kv: kv[1])
-        if n < len(sample) / 2:
-            sep = None                                       # whitespace-separated (or a single column)
+        # Tab, semicolon and bar first: a file that has the same number of them on most lines is
+        # separated by them, even when commas outnumber them (decimal commas: `1,34;8,47;7,64`).
+        for c in ("\t", ";", "|"):
+            per = [l.count(c) for l in sample]
+            mode = max(set(per), key=per.count)
+            if mode > 0 and per.count(mode) >= 0.7 * len(sample):
+                sep = c
+                break
+        else:
+            counts = {c: sum(l.count(c) for l in sample) for c in ("\t", ",", ";", "|")}
+            sep, n = max(counts.items(), key=lambda kv: kv[1])
+            if n < len(sample) / 2:
+                sep = None                                   # whitespace-separated (or a single column)
     if sep is None:
         rows = [l.split() for l in lines]
     else:
@@ -296,10 +366,12 @@ def sequence_cells(path: str | Path, sheet: str, cells: str, max_rows: int | Non
         df = sheets.get(next(iter(sheets))) if len(sheets) == 1 else None
     if df is None:
         return []
-    num = df.apply(_to_float)
     axis, k = cells.split()
     k = int(k) - 1
-    vals = (num.iloc[:, k] if axis == "col" else num.iloc[k]).to_numpy(dtype=np.float64)
+    if axis == "col":                                       # only that column is converted
+        vals = _to_float(df.iloc[:, k]).to_numpy(dtype=np.float64) if k < df.shape[1] else np.array([])
+    else:
+        vals = df.apply(_to_float).iloc[k].to_numpy(dtype=np.float64)
     out = []
     for i, v in enumerate(vals):
         if np.isfinite(v):
@@ -328,33 +400,32 @@ def extract(path: str | Path, max_rows: int | None = None, raise_errors: bool = 
         if df is None or df.empty:
             continue
         names = df.attrs.get("header")             # variable names of R / SPSS frames
-        num = df.apply(_to_float)
-        nonempty = df.notna()
-        for j in range(num.shape[1]):
-            col = num.iloc[:, j].to_numpy(dtype=np.float64)
-            ne = nonempty.iloc[:, j].to_numpy()
-            if ne.sum() == 0 or np.isfinite(col).sum() < 0.5 * ne.sum():
+        # One float array for the sheet. Per-column pandas calls made a 2 x 20,000 matrix take minutes.
+        if all(pd.api.types.is_numeric_dtype(t) and not pd.api.types.is_bool_dtype(t) for t in df.dtypes):
+            num = df.to_numpy(dtype=np.float64, na_value=np.nan)
+        else:
+            num = df.apply(_to_float).to_numpy(dtype=np.float64)
+        nonempty = df.notna().to_numpy()
+        n_filled = nonempty.sum(axis=0)
+        n_finite = np.isfinite(num).sum(axis=0)
+        cols = range(num.shape[1]) if num.shape[0] >= config.MIN_POINTS else ()
+        for j in cols:
+            if n_filled[j] == 0 or n_finite[j] < 0.5 * n_filled[j] or n_finite[j] < config.MIN_POINTS:
                 continue
-            if names is not None:
-                header = names[j]
-            else:
-                header = df.iloc[:, j].dropna().astype(str).iloc[0] if ne.any() else f"col{j}"
-                if not np.isfinite(num.iloc[:, j].dropna().iloc[0] if num.iloc[:, j].notna().any() else np.nan):
-                    header = str(df.iloc[:, j].dropna().iloc[0])
-            s = _sequence(col, "column", str(path), sheet, f"{header}", f"col {j + 1}")
+            header = names[j] if names is not None else str(df.iat[int(np.argmax(nonempty[:, j])), j])
+            s = _sequence(num[:, j], "column", str(path), sheet, f"{header}", f"col {j + 1}")
             if s is not None:
                 out.append(s)
-        numeric_cols = int((np.isfinite(num.to_numpy(dtype=np.float64)).sum(axis=0) >= config.MIN_POINTS).sum())
         if num.shape[1] >= WIDE_MIN_COLS:
             for i in range(num.shape[0]):
-                row = num.iloc[i].to_numpy(dtype=np.float64)
+                row = num[i]
                 if np.isfinite(row).sum() >= config.MIN_POINTS:
                     if max_row_seqs is not None and n_rows >= max_row_seqs:
                         n_rows_skipped += 1
                         continue
                     n_rows += 1
                     label = (f"row {i + 1}" if names is not None
-                             else str(df.iloc[i].dropna().iloc[0]) if nonempty.iloc[i].any() else f"row{i}")
+                             else str(df.iat[i, int(np.argmax(nonempty[i]))]) if nonempty[i].any() else f"row{i}")
                     s = _sequence(row, "row", str(path), sheet, label, f"row {i + 1}")
                     if s is not None:
                         out.append(s)
