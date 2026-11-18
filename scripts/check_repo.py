@@ -100,6 +100,10 @@ for R in repos:
     check("sources/" in gi, ".gitignore has sources/")
     tracked = subprocess.run(["git", "-C", str(R), "ls-files"], capture_output=True, text=True).stdout.split()
     check(not [t for t in tracked if t.startswith("sources/")], "nothing under sources/ is tracked")
+    runfiles = [t for t in tracked if re.search(r"(^|/)([^/]*run_meta[^/]*\.json|[^/]*\.log|[^/]*_log\.txt|log\.txt)$", t)
+                and not t.startswith("rngdetect_replay_kit/")]
+    check(not runfiles, "no run logs or run_meta files tracked (gitignore them)"
+          + (f": {', '.join(runfiles[:4])}" if runfiles else ""))
     for f in ("README.md", "replay.py", "compare.csv", "requirements.txt", ".gitignore"):
         check(f in tracked, f"{f} committed")
     status = subprocess.run(["git", "-C", str(R), "status", "--porcelain"], capture_output=True, text=True).stdout

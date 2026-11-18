@@ -249,7 +249,7 @@ finding for this paper goes in it, and the README explains every one.
 | `checks.py` | consistency checks that need no generator: recomputed summaries, rounding patterns, sign patterns, comparison with an earlier version |
 | `compare.csv` | written by `replay.py`, with the columns below |
 | `requirements.txt` | `numpy`, plus `scipy` only if `checks.py` needs it |
-| `.gitignore` | the comment `# third-party documents kept for local reference only, not for redistribution`, then `sources/` |
+| `.gitignore` | the comment `# third-party documents kept for local reference only, not for redistribution`, then `sources/`; then `# run records and logs: kept locally, not published` and the lines `*run_meta*.json`, `*.log`, `*_log.txt`, `log.txt`. Don't cite these files in the README: state the numbers (e.g. sequences tested) in the text |
 | `sources/` | downloaded material; not committed |
 | `rngdetect_replay_kit/` | added by `scripts/backfill_repo_kits.py` in Step 5; don't write it yourself |
 
