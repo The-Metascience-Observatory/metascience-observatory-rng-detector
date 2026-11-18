@@ -85,6 +85,8 @@ _GEN_PHRASE = {
     "vba_fresh": ("VBA (Excel macro)", "start-up with no Randomize"),
     "atp_win": ("Excel for Windows (Analysis ToolPak)", "Random Number Generation with Random Seed {s}"),
     "atp_mac": ("Excel for Mac (Analysis ToolPak)", "Random Number Generation with Random Seed {s}"),
+    "spss_mc": ("SPSS", "SET SEED {s}"),
+    "spss_mt": ("SPSS (Mersenne Twister)", "SET MTINDEX {s}"),
 }
 
 
@@ -487,9 +489,9 @@ def _tested(result: dict) -> int:
     n = 0
     for kind, d in stats.items():
         if kind in ("pdf_image", "raster"):
-            n += int(d.get("plausible_families", 0))
+            n += int(d.get("plausible_families") or 0)
         else:
-            n += int(d.get("n_ge_8", 0))
+            n += int(d.get("n_ge_8") or 0)
     return n
 
 

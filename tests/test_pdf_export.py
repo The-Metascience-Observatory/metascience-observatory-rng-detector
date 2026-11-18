@@ -106,3 +106,47 @@ def test_pdf_hits_export_with_saved_pdf_and_page_anchor(screened):
     kit = (folder / workbench.RUN_DIR_NAME / "replay" / "README.md").read_text()
     assert (folder / workbench.RUN_DIR_NAME / "replay" / "replay.py").exists()
     assert "within the screen's fit tolerance" in kit
+
+
+def test_pdf_hits_for_a_paper_in_another_project_are_merged_not_duplicated(screened, monkeypatch):
+    """--merge-into: an article with a folder in the main project gets no second folder; PDF hits that
+    repeat its findings are dropped, new ones are added to that folder's run."""
+    import importlib.util
+    import shutil
+    from types import SimpleNamespace
+    from rngdetect.report import merge
+    spec = importlib.util.spec_from_file_location("auto_export", workbench.Path(__file__).parent.parent / "scripts" / "auto_export.py")
+    ae = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ae)
+    tmp = screened["tmp"]
+    main = tmp / "main_project"
+    workbench.export_europepmc(screened["tables"], main, corpus=screened["corpus"], jobs=1,
+                               pdf_runs=[screened["pdfs"]], table_hits=False, log=lambda *a: None)
+    folder = main / "10.1234--pmc77.1"
+    grouped = main / "likely_innocent" / folder.name               # a triaged paper, moved into a group
+    grouped.parent.mkdir()
+    shutil.move(folder, grouped)
+    a = SimpleNamespace(merge_into=str(main), pdf_runs=[str(screened["pdfs"])], europepmc=str(screened["tables"]),
+                        state=str(tmp / "state.json"), no_push=True)
+    state = {"exported": {}, "failed": {}, "not_exported": {}}
+    # 1. the same matches: covered, nothing written
+    before = (grouped / workbench.RUN_DIR_NAME / "findings.v2.json").read_text()
+    assert ae.merge_existing(["PMC77", "PMC99"], {"PMC77": 5}, a, state) == ["PMC99"]
+    assert state["exported"]["PMC77"] == 5
+    assert (grouped / workbench.RUN_DIR_NAME / "findings.v2.json").read_text() == before
+    # 2. the folder's findings came from another source: the PDF findings are new and get merged in
+    doc = json.loads(before)
+    n = len(doc["findings"])
+    doc["findings"] = []
+    (grouped / workbench.RUN_DIR_NAME / "findings.v2.json").write_text(json.dumps(doc))
+    (grouped / f"{grouped.name}.pdf").unlink()
+    shutil.rmtree(grouped / workbench.RUN_DIR_NAME / "replay")
+    assert ae.merge_existing(["PMC77"], {"PMC77": 6}, a, state) == []
+    merged = json.loads((grouped / workbench.RUN_DIR_NAME / "findings.v2.json").read_text())
+    assert len(merged["findings"]) == n and all(f["inputs"].get("page") == 1 for f in merged["findings"])
+    assert (grouped / f"{grouped.name}.pdf").exists()
+    assert (grouped / workbench.RUN_DIR_NAME / "replay" / "pdf" / "replay.py").exists()
+    assert not (main / "10.1234--pmc77.1").exists()                 # no second folder at the top level
+    log = [json.loads(l) for l in (tmp / "state.merges.jsonl").read_text().splitlines()]
+    assert [r["status"] for r in log] == ["covered", "merged"]
+    assert merge.folders_by_pmcid(main) == {"PMC77": grouped}

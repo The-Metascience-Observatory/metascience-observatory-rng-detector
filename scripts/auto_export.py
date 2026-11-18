@@ -18,6 +18,12 @@ bucket on AWS (scripts/fetch_pmc_pdfs.py: MD5-checked, public, no key) as `<fold
 --follow UNIT [UNIT ...]: exit after one last pass once none of these systemd --user units is
 active or activating. --init records the current hits as already exported and exits.
 
+--merge-into PROJECT (the PDF follower: rng_europepmc_screen): an article that already has a folder in
+PROJECT gets no second folder here. Its PDF hits that repeat a block of that folder's findings are
+dropped; any others are exported to a scratch folder and added to the existing folder's findings, PDF
+and replay kit (`rngdetect.report.merge`), pushed under PROJECT. Logged in <state>.merges.jsonl, so the
+folder's triage and repo can be refreshed.
+
 Log lines go to stdout; additions are also appended to <state>.additions.jsonl.
 """
 
@@ -117,6 +123,72 @@ def export(changed: list[str], a) -> dict:
         ids.unlink()
 
 
+def merge_existing(changed: list[str], counts: dict[str, int], a, state: dict) -> list[str]:
+    """Handle the articles that already have a folder in --merge-into; return the others."""
+    if not a.merge_into or not a.pdf_runs:
+        return changed
+    from rngdetect.report import merge
+    from rngdetect.report.workbench import _load_sheet_hits
+    target_project = Path(a.merge_into)
+    folders = merge.folders_by_pmcid(target_project)
+    mine = [p for p in changed if p in folders]
+    if not mine:
+        return changed
+    pdf_hits = _load_sheet_hits([Path(r) for r in a.pdf_runs], "pdfs", min_tier_hit=True)
+    merges_p = Path(a.state).with_suffix(".merges.jsonl")
+    for p in mine:
+        target = folders[p]
+        hits = pdf_hits.get(p, [])
+        new = merge.novel_hits(hits, merge.finding_blocks(target))
+        rec = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "pmcid": p,
+               "folder": str(target), "n_pdf_hits": len(hits), "n_new": len(new)}
+        try:
+            if not new:
+                rec["status"] = "covered"
+                log(f"  {p}: already in {target}; its PDF hits repeat that folder's findings")
+            else:
+                with tempfile.TemporaryDirectory(prefix="pdf_merge_") as tmp:
+                    tmp = Path(tmp)
+                    run = tmp / "run"
+                    (run / "pdfs").mkdir(parents=True)
+                    with open(run / "pdfs" / "merge.jsonl", "w") as fh:
+                        for h in new:
+                            fh.write(json.dumps({k: v for k, v in h.items() if not k.startswith("_")}) + "\n")
+                    src_run = Path(new[0]["_run_dir"])
+                    for name in ("hit_pdfs", "run.json"):          # the saved PDFs and the run's settings
+                        if (src_run / name).exists():
+                            (run / name).symlink_to((src_run / name).resolve())
+                    for shard in {h["context"].get("shard") for h in new}:  # unit stats: sequences searched
+                        for suf in (".stats.json", ".done"):
+                            f = src_run / "pdfs" / f"{shard}{suf}"
+                            if shard and f.exists():
+                                (run / "pdfs" / f.name).symlink_to(f.resolve())
+                    from rngdetect.report.workbench import export_europepmc
+                    ids = tmp / "ids.txt"
+                    ids.write_text(p + "\n")
+                    rep = export_europepmc(Path(a.europepmc), tmp / "project", pmcids=ids, pdf_runs=[run],
+                                           table_hits=False, jobs=1, push=False,
+                                           report_path=tmp / "report.json", log=lambda m: None)
+                    if not rep["papers"]:
+                        raise RuntimeError("the scratch export made no folder")
+                    from rngdetect.report.workbench import find_paper_dir
+                    scratch = find_paper_dir(tmp / "project", rep["papers"][0]["slug"])
+                    r = merge.splice(target, scratch, corpus=target_project.resolve().name,
+                                     push=not a.no_push, log=log)
+                rec.update(status="merged", added=r["added"])
+            state["exported"][p] = counts[p]
+            state["failed"].pop(p, None)
+        except Exception as e:  # noqa: BLE001
+            import traceback
+            where = traceback.extract_tb(e.__traceback__)[-1]
+            rec.update(status="failed", error=f"{type(e).__name__}: {e} ({Path(where.filename).name}:{where.lineno})"[:300])
+            state["failed"][p] = {"n": counts[p], "error": rec["error"]}
+            log(f"  merge of {p} into {target} failed: {rec['error']}")
+        with open(merges_p, "a") as fh:
+            fh.write(json.dumps(rec) + "\n")
+    return [p for p in changed if p not in folders]
+
+
 def save_state(path: Path, state: dict) -> None:
     """Written to a temporary file and renamed, so a crash cannot leave half a state file."""
     tmp = path.with_name(path.name + ".tmp")
@@ -163,6 +235,7 @@ def main() -> None:
     ap.add_argument("--no-push", action="store_true")
     ap.add_argument("--no-table-hits", action="store_true",
                     help="leave the table run's own hits out: for the PDF project (rng_europepmc_screen_pdfs)")
+    ap.add_argument("--merge-into", help="project whose existing paper folders receive these hits instead of a new folder")
     ap.add_argument("--init", action="store_true")
     a = ap.parse_args()
     state_p = Path(a.state)
@@ -186,6 +259,9 @@ def main() -> None:
                          and state["failed"].get(p, {}).get("n") != n)
         if changed:
             log(f"{len(changed)} article(s) with new hits: {', '.join(changed[:20])}")
+            changed = merge_existing(changed, counts, a, state)
+            save_state(state_p, state)
+        if changed:
             rep, failed = export_each(changed, a)
             exported = {p["pmcid"]: p for p in rep["papers"]}
             pdfs = fetch_pdfs(list(exported.values()), Path(a.project)) if a.fetch_pdfs else None
