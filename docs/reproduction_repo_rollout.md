@@ -166,6 +166,15 @@ It recomputes the claim itself, without reading the repo's code, as the pilot's
   batches.
 - Making any repo public stays a separate decision per repo, after the authors have been
   contacted if that is the policy.
+- **Where this is done (added 2026-11-17):** the review workbench's paper page
+  (`/project/<project>/review/<paper>`) shows the README's Summary above the findings, and opens
+  the README beside them. From there:
+  - a reviewer can edit the README and save it into the repo folder (the file only);
+  - "Commit and push" commits `README.md` alone and pushes it;
+  - an admin can make the repo public, after typing its name. That is refused unless the tree
+    is clean and every commit is on GitHub. Each change is logged in `REPO_VISIBILITY.tsv` at the
+    project's root.
+  - Agents still never make a repo public (`prompts/reproduction_repo_agent.md`).
 - **Data licence:** before anything goes public, check each paper's licence for the transcribed
   data (most PMC OA papers are CC BY).
 

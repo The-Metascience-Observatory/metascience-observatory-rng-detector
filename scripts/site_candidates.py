@@ -59,7 +59,9 @@ def readme_summary(repo: Path) -> str | None:
     readme = repo / "README.md"
     if not readme.exists():
         return None
-    m = re.search(r"\*\*Summary\*\*\s*\n(.*?)(?=\n## )", readme.read_text(errors="replace"), re.S)
+    # both layouts the repo agents write: a bold lead (258 repos) and a "## Summary" heading (46)
+    m = re.search(r"^(?:\*\*Summary\*\*:?|## Summary)[ \t]*\n(.*?)(?=\n#{1,6} |\n<!--|\Z)",
+                  readme.read_text(errors="replace"), re.S | re.M)
     return m.group(1).strip() if m else None
 
 
