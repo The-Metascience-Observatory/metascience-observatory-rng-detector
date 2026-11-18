@@ -279,6 +279,9 @@ def run_repo(d: Path, a, st: State) -> None:
         st.bump("repo", d.name, -1)
         log(f"repo {d.name}: usage limit, not counted")
         return
+    if has_repo(d):                   # the README notice, in case the agent left it out or changed it
+        subprocess.run([PY, "scripts/add_important.py", str(d), "--commit", "--trailer",
+                        f"Co-Authored-By: {a.ai_name} <noreply@anthropic.com>"], cwd=HERE, capture_output=True)
     ok, out = gate(d, run=True)
     last.parent.mkdir(exist_ok=True)
     last.write_text(out)

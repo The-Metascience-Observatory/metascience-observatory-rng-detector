@@ -41,6 +41,7 @@ import numpy as np
 
 from ..generators import SPEC_BY_NAME, generate
 from ..generators.matlab import DEFAULT_SEED_EQUIVALENT
+from .important import add_important
 
 KIT_DIR = "replay"
 MAX_DECIMALS = 12
@@ -694,4 +695,4 @@ def _readme(plans: list[dict], summary: dict) -> str:
               "  value is round(), floor() or ceil() of the generated one. `fit_tolerance` is the screen's own",
               "  acceptance (1.5 x precision or 1e-4 x the column's range); values past the printed precision",
               "  but within it are counted separately. `note` says why a listed value is not claimed.", ""]
-    return "\n".join(lines)
+    return add_important("\n".join(lines))
