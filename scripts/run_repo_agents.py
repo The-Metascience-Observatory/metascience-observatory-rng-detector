@@ -129,7 +129,7 @@ def env() -> dict:
              PYTHONDONTWRITEBYTECODE="1")
     # Commits carry Dan's GitHub username address only, never a personal email (env beats `git -c`).
     for who in ("AUTHOR", "COMMITTER"):
-        e[f"GIT_{who}_NAME"], e[f"GIT_{who}_EMAIL"] = "Dan Elton", GIT_EMAIL
+        e[f"GIT_{who}_NAME"], e[f"GIT_{who}_EMAIL"] = "delton137", GIT_EMAIL
     return e
 
 

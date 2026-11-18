@@ -378,7 +378,9 @@ the link back.
    README doesn't contradict it. Then add the Important notice after the Paper section:
    `/home/dan/anaconda3/bin/python scripts/add_important.py {PAPER_FOLDER}` (from the rngdetect
    repository).
-4. `git add -A`. Confirm nothing under `sources/` is staged, then commit. Never set or pass a
+4. `git add -A`. Confirm nothing under `sources/` is staged, and that no run log, stdout capture or
+   `run_meta.json` is (they are not needed to reproduce anything). No committed file may contain an
+   absolute local path: write paths relative to the repo, or as `<repo>/...`. Then commit. Never set or pass a
    git name or email (`git config user.*`, `-c user.email`, `--author`); the commit identity is
    set for you, and a personal email in the history fails the QA gate. End the commit message
    with the line `{COMMIT_TRAILER}`.

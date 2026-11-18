@@ -111,6 +111,19 @@ for R in repos:
                                                           r"@example\.(com|invalid)$|@localhost$", e))
     check(not personal, "commits use the GitHub username address only (no personal email)"
           + (f": {len(personal)} other address(es) in the history" if personal else ""))
+    # Run logs and local paths: not needed to reproduce anything, and they show this machine's
+    # folders. The same rules as scripts/fix_repo_identity.py, which removes them from a history.
+    logs = re.compile(r"(^|/)(run_meta[^/]*\.json|[^/]*run_meta\.json|[^/]*screen[^/]*log[^/]*|[^/]*stdout[^/]*\.txt|[^/]*\.log)$", re.I)
+    ever = subprocess.run(["git", "-C", str(R), "log", "--all", "--name-only", "--format="], capture_output=True,
+                          text=True).stdout.split("\n")
+    logged = sorted({f for f in ever if f and logs.search(f)})
+    check(not logged, "no run logs or run_meta files committed, now or earlier"
+          + (f": {', '.join(logged[:4])}" if logged else ""))
+    local = subprocess.run(["git", "-C", str(R), "log", "--all", "-G", r"(/home/|/media/|/Users/|/mnt/|Dropbox/)",
+                            "--name-only", "--format="], capture_output=True, text=True).stdout.split()
+    local = sorted(set(local) - set(logged))
+    check(not local, "no absolute local paths in committed files, now or earlier (write <repo>/... instead)"
+          + (f": {', '.join(local[:4])}" if local else ""))
     remote = subprocess.run(["git", "-C", str(R), "remote", "-v"], capture_output=True, text=True).stdout
     check(not remote.strip() or "Metascience-Observatory-Reproductions" in remote, "remote, if any, is the reproductions org")
     if (R / "compare.csv").exists():
