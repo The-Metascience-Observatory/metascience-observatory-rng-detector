@@ -72,11 +72,11 @@ for R in repos:
     check(re.fullmatch(r"[A-Za-z0-9]+(-[A-Za-z0-9]+)*-(19|20)\d\d-PMC\d+-" + re.escape(F.name) + r"-[a-z0-9]+(-[a-z0-9]+){0,4}", R.name)
           is not None and len(R.name) <= 100, "repo name <Journal>-<year>-PMC<id>-<paper folder>-<up to 5 words>, at most 100 characters")
     full = (R / "README.md").read_text() if (R / "README.md").exists() else ""
-    check(has_important(full), "README ends with the '## Important' notice, unchanged "
-          "(scripts/add_important.py REPO adds it)")
+    check(has_important(full), "README has the '## Important' notice, unchanged, between Paper and the next "
+          "section (scripts/add_important.py REPO puts it there)")
     kit_readme = R / "rngdetect_replay_kit" / "README.md"
     check(not kit_readme.exists() or has_important(kit_readme.read_text()),
-          "replay kit README ends with the '## Important' notice")
+          "replay kit README has the '## Important' notice")
     readme = without_important(full)     # the write-up itself, for the checks below
     lines = readme.splitlines()
     check(bool(lines) and lines[0].startswith('# Reproducing data in "')
@@ -85,7 +85,7 @@ for R in repos:
           (len(lines) > 3 and any(l.startswith("- ") for l in lines[1:12])), "summary bullets under the title")
     check("Found with `rngdetect` version" in readme, "rngdetect version line")
     check(not re.search(r"^#+ How it was found", readme, re.M | re.I), "no 'how it was found' section")
-    check(bool(lines) and lines[-1].startswith("**Funding stated"), "funding statement is the last line before '## Important'")
+    check(bool(lines) and lines[-1].startswith("**Funding stated"), "funding statement is the last line")
     check("federal funder" not in readme.lower(), "no 'federal funder' wording")
     check("prepared with AI assistance (" in readme, "About text with the AI-assistance line")
     check(not re.search(r"\b(fabricat\w*|fraud\w*|fake\w*|misconduct)\b", readme, re.I), "no loaded words")

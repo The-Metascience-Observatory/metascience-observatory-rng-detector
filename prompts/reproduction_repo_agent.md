@@ -275,6 +275,8 @@ secondary observations in `checks.py`'s output and summarise them in the README:
    observation.
 2. **Paper.** Authors, the title in quotes, journal, year, volume or article number, a DOI link
    and a Europe PMC link.
+   - Directly after it comes `## Important` with a fixed notice. Don't write it by hand; step 5
+     adds it with `scripts/add_important.py`, and the kit backfill gives the kit's README the same.
 3. **Table or Dataset.** What the values are and what the paper says they are, with quotes: the
    caption, the methods sentence, the data availability statement.
 4. **Finding.**
@@ -336,14 +338,11 @@ secondary observations in `checks.py`'s output and summarise them in the README:
     `pip install -r requirements.txt`, `python replay.py`, `python checks.py`, plus the Octave or R
     command. Use the headings `## Files` and `## Run` exactly once each: the kit backfill inserts
     its "Generator details" section before `## Files` and adds a line to each.
-15. **Funding**, as the last line before the Important section:
+15. **Funding**, as the very last line:
     `**Funding stated** (<section name>). "<funding text quoted exactly from the paper>"`.
     - Take it from `<funding-statement>`, a Funding section or the Acknowledgements.
     - If the paper states nothing, write `**Funding stated.** None in the article.`
     - Never write "No federal funder is named" or anything like it.
-16. **Important**, the very end of the README: `## Important` and its fixed notice. Don't write
-    it by hand; step 5 adds it with `scripts/add_important.py`. The kit backfill gives the replay
-    kit's own README the same notice.
 
 ## Step 4: related reproductions
 
@@ -376,7 +375,7 @@ the link back.
 3. Run `git init -b main` in the repo. Then add the replay kit and its README section:
    `/home/dan/anaconda3/bin/python scripts/backfill_repo_kits.py /home/dan/Dropbox/AAA_METASCIENCE_OBSERVATORY/forensic_metascience_papers/rng_europepmc_screen --paper {PAPER_FOLDER}`
    (from the rngdetect repository). Read the section it added and make sure the rest of the
-   README doesn't contradict it. Then add the Important notice to the end of the README:
+   README doesn't contradict it. Then add the Important notice after the Paper section:
    `/home/dan/anaconda3/bin/python scripts/add_important.py {PAPER_FOLDER}` (from the rngdetect
    repository).
 4. `git add -A`. Confirm nothing under `sources/` is staged, then commit. End the commit message

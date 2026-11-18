@@ -1,4 +1,4 @@
-"""Add the "Important" notice (rngdetect/report/important.py) to the end of every tracked README.md
+"""Put the "Important" notice (rngdetect/report/important.py) after the Paper section of every tracked README.md
 in reproduction repos: the repo's own README, the replay kit's and any others.
 
 usage: python scripts/add_important.py PATH... [--commit] [--push] [--trailer LINE]
@@ -59,7 +59,7 @@ def one(repo: Path, a) -> str:
     status = f"{len(changed)} of {len(files)} README files updated"
     if changed and a.commit:
         git(repo, "add", "--", *changed)
-        c = git(repo, "commit", "-m", f"README: add the Important notice at the end\n\n{a.trailer}", "--", *changed)
+        c = git(repo, "commit", "-m", f"README: Important notice after the Paper section\n\n{a.trailer}", "--", *changed)
         if c.returncode != 0:
             return status + " | COMMIT FAILED " + (c.stderr or c.stdout).strip()[:200]
         status += ", committed"

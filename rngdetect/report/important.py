@@ -1,8 +1,11 @@
-"""The "Important" notice every README in a reproduction repo ends with.
+"""The "Important" notice in every README of a reproduction repo.
 
-`add_important` puts the section at the end of a README, replacing any earlier copy, so it is
-safe to run again. `has_important` is true only when the README ends with the exact section.
-`without_important` returns the README without it, for checks that look at the write-up itself.
+It goes directly after the paper's citation: before the first `## ` heading that follows a
+`## Paper` heading (or a `**Paper.**` paragraph), i.e. between "Paper" and "Dataset". A README with
+no Paper section (the replay kit's) gets it at the end. `add_important` puts it there, replacing
+any earlier copy wherever it was, so it is safe to run again; `has_important` is true only when
+the README already has it, unchanged, in that place. `without_important` returns the README
+without it, for checks that look at the write-up itself.
 """
 from __future__ import annotations
 
@@ -31,9 +34,17 @@ def without_important(text: str) -> str:
     return _SECTION_RE.sub("", text).rstrip() + "\n"
 
 
+_PAPER_RE = re.compile(r"## Paper\s*$|\*\*Paper\.\*\*")
+
+
 def add_important(text: str) -> str:
-    return without_important(text).rstrip() + "\n\n" + SECTION
+    lines = without_important(text).split("\n")
+    paper = next((i for i, line in enumerate(lines) if _PAPER_RE.match(line)), None)
+    nxt = None if paper is None else next((j for j in range(paper + 1, len(lines)) if lines[j].startswith("## ")), None)
+    if nxt is None:
+        return "\n".join(lines).rstrip() + "\n\n" + SECTION
+    return "\n".join(lines[:nxt]).rstrip() + "\n\n" + SECTION + "\n" + "\n".join(lines[nxt:])
 
 
 def has_important(text: str) -> bool:
-    return text.rstrip().endswith("\n" + SECTION.rstrip()) and text.count(HEADING + "\n") == 1
+    return add_important(text) == text and text.count(HEADING + "\n") == 1
