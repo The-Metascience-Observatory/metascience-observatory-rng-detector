@@ -143,13 +143,17 @@ def claude(prompt: str, add_dirs: list[Path], model: str, timeout: int, log_path
     with open(log_path, "a") as fh:
         fh.write(f"\n===== {datetime.now().isoformat(timespec='seconds')} model {model}\n")
         fh.flush()
-        try:
-            r = subprocess.run(cmd, input=prompt, cwd=HERE, stdout=fh, stderr=subprocess.STDOUT, text=True,
-                               timeout=timeout, env=env())
-            rc = r.returncode
-        except subprocess.TimeoutExpired:
-            fh.write("\n===== TIMEOUT\n")
-            rc = 124
+        # One agent at a time across every script that runs them (this driver, fix_recipes.py, ...).
+        with open(OUT / "agent.lock", "w") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            t0 = time.time()
+            try:
+                r = subprocess.run(cmd, input=prompt, cwd=HERE, stdout=fh, stderr=subprocess.STDOUT, text=True,
+                                   timeout=timeout, env=env())
+                rc = r.returncode
+            except subprocess.TimeoutExpired:
+                fh.write("\n===== TIMEOUT\n")
+                rc = 124
     tail = log_path.read_text(errors="replace")[-600:].lower()
     if "hit your" in tail and "limit" in tail:   # Claude usage limit: not the paper's fault
         LIMITED.set()

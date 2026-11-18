@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from rngdetect.report import recipe_check  # noqa: E402
 from rngdetect.report.important import has_important, without_important  # noqa: E402
 from rngdetect.sources.jats_tables import fix_text  # noqa: E402
 
@@ -92,6 +93,8 @@ for R in repos:
     check("<!-- rngdetect-kit:start -->" in readme and (R / "rngdetect_replay_kit").is_dir(),
           "replay kit backfilled (scripts/backfill_repo_kits.py --paper)")
     words = len(re.sub(r"<!-- rngdetect-kit:start -->.*?<!-- rngdetect-kit:end -->", "", readme, flags=re.S).split())
+    recipe = recipe_check.problems(R, run_code=RUN)
+    check(not recipe, "Finding code is the complete program and runs as it stands" + (f": {recipe[0]}" if recipe else ""))
     check(words <= 2000, f"README length {words} words (target about 1,800, limit 2,200)", "BAD" if words > 2200 else "warn")
     widest = max([l.count("|") - 1 for l in lines if l.startswith("|") and "rngdetect-kit" not in l] + [0])
     check(widest <= 12, f"widest markdown table {widest} columns (target about 10)", "warn")

@@ -280,8 +280,17 @@ secondary observations in `checks.py`'s output and summarise them in the README:
 3. **Table or Dataset.** What the values are and what the paper says they are, with quotes: the
    caption, the methods sentence, the data availability statement.
 4. **Finding.**
-   - The generating recipe as a short code block in the language the authors probably used:
-     MATLAB if the stream is MATLAB's default, Python for NumPy, R for R.
+   - The generating code as a code block in the language the authors probably used: MATLAB if
+     the stream is MATLAB's default, Python for NumPy, R for R. It is the **complete program**
+     that generates every claimed value, runnable as it stands: imports, seed, every column and
+     block with its constants, and the derived columns. Plain generating code, no checking.
+     Never leave code out: no `...` or `…` anywhere in the block (not even in comments; write
+     "Cells 1-72", not "Cell 1 ... Cell 72"), no "17 more columns", no "constants in replay.py",
+     no "the same way". The QA gate runs the block on its own (Python; R; MATLAB code in GNU
+     Octave) and it must exit 0.
+   - Only if the complete program is over 100 lines: commit it as `generate.<py|m|R>`, show its
+     first part in the README, and end the block with the comment line
+     `first N of M lines; the full program is generate.<ext>`.
    - Bullets covering:
      - the ranges and distributions;
      - stream positions;
