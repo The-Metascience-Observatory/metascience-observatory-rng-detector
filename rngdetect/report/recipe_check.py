@@ -73,7 +73,15 @@ def problems(repo: Path, run_code: bool = True, timeout: int = 300) -> list[str]
             return [f"the block says it shows {n} of {total} lines; under {MAX_LINES + 1} lines give the whole program"]
         if not (repo / f).is_file():
             return [f"the block's full program {f} is not in the repo"]
-        return []                                # a head of a long program: not run on its own
+        full = (repo / f).read_text(encoding="utf-8")
+        bad = elisions(lang, full)
+        if bad:
+            return [f"code left out of {f}: " + " | ".join(bad[:3])[:300]]
+        if run_code:                             # the full program must run on its own
+            ok, why = run(lang, full, timeout)
+            if not ok:
+                return [f"{f} does not run as it stands: {why}"]
+        return []
     bad = elisions(lang, code)
     if bad:
         return ["code left out of the Finding block: " + " | ".join(bad[:3])[:300]]

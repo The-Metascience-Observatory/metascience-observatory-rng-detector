@@ -32,5 +32,8 @@ def test_head_of_a_long_program(tmp_path):
     assert "not in the repo" in rc.problems(tmp_path)[0]
     (tmp_path / "generate.py").write_text("x = 1\n")
     assert rc.problems(tmp_path) == []
+    (tmp_path / "generate.py").write_text("print(undefined)\n")
+    assert "does not run" in rc.problems(tmp_path)[0]
+    (tmp_path / "generate.py").write_text("x = 1\n")
     (tmp_path / "README.md").write_text(readme("python", head.replace("140", "60")))
     assert "give the whole program" in rc.problems(tmp_path)[0]
