@@ -180,8 +180,7 @@ def cmd_pmc_sheets(a):
         tot = run(Path(a.out), Path(a.mirror or DEFAULT_MIRROR), pmcids, jobs=a.jobs, index_dir=a.index,
                   margin=a.margin_bits if a.margin_bits is not None else CORPUS_MARGIN, gpu=not a.cpu,
                   nice=a.nice, max_rows=a.max_rows or MAX_ROWS, timeout=a.file_timeout or FILE_TIMEOUT,
-                  exts={e if e.startswith(".") else "." + e for e in a.ext.lower().split(",")} if a.ext else None,
-                  min_bytes=a.min_bytes, max_bytes=a.max_bytes, cache_list=a.cache_list)
+                  exts={e if e.startswith(".") else "." + e for e in a.ext.lower().split(",")} if a.ext else None)
     except GpuFault as e:
         print(f"GPU fault: {e}", flush=True)
         sys.exit(GPU_FAULT_EXIT)

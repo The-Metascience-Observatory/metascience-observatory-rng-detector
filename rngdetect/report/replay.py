@@ -28,6 +28,8 @@ _PRELUDE = {
     "vba_fresh": "' VBA: no Randomize, a freshly started Excel session",
     "atp_win": "' Excel for Windows: Data > Data Analysis > Random Number Generation, Random Seed {seed}",
     "atp_mac": "' Excel for Mac: Data > Data Analysis > Random Number Generation, Random Seed {seed}",
+    "spss_mc": "SET RNG=MC SEED={seed}.  * SPSS (MC generator; {seed} = 2000000 is also a fresh session)",
+    "spss_mt": "SET RNG=MT MTINDEX={seed}.  * SPSS (Mersenne Twister)",
 }
 
 _CALL = {
@@ -68,6 +70,9 @@ _CALL = {
         ("uniform", "' Distribution: Uniform, Between {lo} and {hi}, Number of Random Numbers {n}"),
         ("bisect", "' Distribution: Normal, Mean {loc}, Standard deviation {scale}, Number of Random Numbers {n}"),
         ("normal", "' Distribution: Normal, Mean {loc}, Standard deviation {scale}, Number of Random Numbers {n}"))},
+    **{(g, f): c for g in ("spss_mc", "spss_mt") for f, c in (
+        ("uniform", "COMPUTE x = RV.UNIFORM({lo}, {hi}).  * {n} cases"),
+        ("normal", "COMPUTE x = RV.NORMAL({loc}, {scale}).  * {n} cases"))},
 }
 
 

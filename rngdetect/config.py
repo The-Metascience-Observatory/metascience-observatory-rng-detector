@@ -47,11 +47,17 @@ SHORTLIST_SEEDS = [0, 1, 2, 3, 4, 5, 7, 10, 11, 12, 13, 42, 100, 123, 1234, 1234
 # native generators are not in the loaded index (e.g. VBA under the main index) gets no extra pass.
 NATIVE_GENERATORS = {
     ".dta": ("stata_",),
-    ".sav": ("spss_",), ".zsav": ("spss_",), ".por": ("spss_",),   # none indexed yet
+    ".sav": ("spss_", "numpy_legacy:uniform"), ".zsav": ("spss_", "numpy_legacy:uniform"),   # SPSS MT uniform
+    ".por": ("spss_", "numpy_legacy:uniform"),                                              # = NumPy legacy uniform
     ".rds": ("r_mt",), ".rdata": ("r_mt",), ".rda": ("r_mt",),
     ".mat": ("matlab", "numpy_legacy:uniform"),                     # MATLAB rand = NumPy legacy uniform
-    ".xls": ("vba_", "atp_"), ".xlsx": ("vba_", "atp_"), ".xlsm": ("vba_", "atp_"), ".xlsb": ("vba_", "atp_"),
+    ".xls": ("atp_",), ".xlsx": ("atp_",), ".xlsm": ("atp_",), ".xlsb": ("atp_",),   # VBA: OPT_IN_GENERATORS
 }
+# Generators left out of default index builds and of the file-type pass; indexed only on request
+# (`build-index --generators vba_`). VBA Rnd (Dan, 2026-11-17): 0 hits in 19,556 spreadsheet articles
+# (15.3 M sequences, all VBA streams incl. the unseeded session) where the main index found 88 papers
+# in the same 110k-article set; not worth screening by default.
+OPT_IN_GENERATORS = ("vba_",)
 NATIVE_EXTRA_BITS = 1.0
 
 # Images above this are not decoded. The raster reader's working arrays take 30-40 bytes per pixel,

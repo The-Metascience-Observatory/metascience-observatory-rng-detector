@@ -61,7 +61,7 @@ def build_index(out_dir: Path | None = None, seeds: list[int] | None = None,
     out_dir = Path(out_dir or config.index_dir())
     out_dir.mkdir(parents=True, exist_ok=True)
     seeds = list(seeds or default_seeds())
-    specs = list(specs or STREAM_SPECS)
+    specs = list(specs or [s for s in STREAM_SPECS if not s.generator.startswith(config.OPT_IN_GENERATORS)])
     fp_length = min(fp_length, raw_length)
 
     plan = [(spec, spec.index_seeds(seeds)) for spec in specs]

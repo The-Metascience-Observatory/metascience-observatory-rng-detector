@@ -13,12 +13,12 @@ from typing import Callable
 
 import numpy as np
 
-from . import atp, matlab, numpy_legacy, numpy_generator, python_random, r_mt, stata, vba
+from . import atp, matlab, numpy_legacy, numpy_generator, python_random, r_mt, spss, stata, vba
 
 
 @dataclass(frozen=True)
 class StreamSpec:
-    generator: str      # 'numpy_legacy' | 'numpy_pcg64' | 'numpy_mt19937' | 'python_random' | 'r_mt' | 'matlab' | 'matlab_v5' | 'matlab_v4' | 'stata_mt64' | 'stata_kiss32' | 'vba_*' (vba.MODES) | 'atp_win' | 'atp_mac'
+    generator: str      # 'numpy_legacy' | 'numpy_pcg64' | 'numpy_mt19937' | 'python_random' | 'r_mt' | 'matlab' | 'matlab_v5' | 'matlab_v4' | 'stata_mt64' | 'stata_kiss32' | 'vba_*' (vba.MODES) | 'atp_win' | 'atp_mac' | 'spss_mc' | 'spss_mt'
     family: str         # 'normal' | 'uniform'
     alignment: str      # 'even' | 'odd' | '' (parity of raw doubles consumed before the block)
     variant: str = ""   # e.g. 'normalvariate'
@@ -41,7 +41,8 @@ class StreamSpec:
                 "python_random": 2**63, "r_mt": 2**31 - 1, "matlab": 2**32 - 1,
                 "matlab_v5": 2**32 - 1, "matlab_v4": 2**32 - 1,   # legacy: the export marks rejected seeds
                 "stata_mt64": 2**31 - 1, "stata_kiss32": 2**31 - 1,
-                **dict.fromkeys(vba.MODES, 2**32 - 1), **atp.MAX_SEED}[self.generator]
+                **dict.fromkeys(vba.MODES, 2**32 - 1), **atp.MAX_SEED,
+                **dict.fromkeys(spss.GENERATORS, 2**31 - 1)}[self.generator]
 
     def index_seeds(self, seeds: list[int]) -> list[int]:
         """The seeds to index for this stream: those within range, for VBA one per distinct
@@ -52,6 +53,8 @@ class StreamSpec:
             return vba.index_seeds(self.generator, ok)
         if self.generator in ("matlab_v5", "matlab_v4"):
             return matlab.valid_seeds(self.generator, self.family, ok)
+        if self.generator in spss.GENERATORS:
+            return spss.index_seeds(self.generator, self.family, ok)
         return ok
 
     def snippet(self, seed: int) -> str:
@@ -65,12 +68,15 @@ class StreamSpec:
         out = SNIPPETS[(self.generator, self.family, self.variant)].format(seed=seed, align=align)
         if self.generator.startswith("stata") and seed == stata.LAUNCH_SEED:
             out += "   // also a fresh Stata session with no set seed, if these are its first draws"
+        if self.generator == "spss_mc" and seed == spss.DEFAULT_SEED:
+            out += "   * also a fresh SPSS session with no SET SEED, if these are its first draws"
         if self.generator == "matlab_v5" and seed == 0:
             out += "   % also a fresh MATLAB R2006b-or-earlier session, if these are its first draws"
         if self.generator == "numpy_legacy" and self.family == "uniform" and not self.word_shift:
             alias = matlab.rand_alias(seed)
             if alias:
                 out += f"   # same stream: {alias}"
+            out += f"   # also SPSS: SET RNG=MT MTINDEX={seed}. RV.UNIFORM(a, b)"
         return out
 
 
@@ -109,6 +115,10 @@ SNIPPETS = {
     ("atp_win", "normal", "bisect"): "Data Analysis > Random Number Generation: Normal (mean m, sd s), Random Seed {seed}   ' Excel for Windows, Analysis ToolPak",
     ("atp_mac", "uniform", ""): "Data Analysis > Random Number Generation: Uniform between a and b, Random Seed {seed}   ' Excel for Mac, Analysis ToolPak",
     ("atp_mac", "normal", "bisect"): "Data Analysis > Random Number Generation: Normal (mean m, sd s), Random Seed {seed}   ' Excel for Mac, Analysis ToolPak",
+    ("spss_mc", "uniform", ""): "SET RNG=MC SEED={seed}. COMPUTE x = RV.UNIFORM(a, b).   * SPSS (MC, the SPSS 12 compatible default generator)",
+    ("spss_mc", "normal", ""): "SET RNG=MC SEED={seed}. COMPUTE x = RV.NORMAL(m, s).   * SPSS (MC, the SPSS 12 compatible default generator)",
+    ("spss_mt", "uniform", ""): "SET RNG=MT MTINDEX={seed}. COMPUTE x = RV.UNIFORM(a, b).   * SPSS (Mersenne Twister)",
+    ("spss_mt", "normal", ""): "SET RNG=MT MTINDEX={seed}. COMPUTE x = RV.NORMAL(m, s).   * SPSS (Mersenne Twister)",
 }
 
 STREAM_SPECS: list[StreamSpec] = [
@@ -147,6 +157,10 @@ STREAM_SPECS: list[StreamSpec] = [
       for fam, var in (("uniform", ""), ("normal", "invnormal"))),
     *(StreamSpec(m, fam, "", var) for m in atp.MODES
       for fam, var in (("uniform", ""), ("normal", "bisect"))),
+    # SPSS export only. MT uniforms are numpy_legacy:uniform (same MT19937 stream), not indexed twice.
+    StreamSpec("spss_mc", "uniform", ""),
+    StreamSpec("spss_mc", "normal", ""),
+    StreamSpec("spss_mt", "normal", ""),
 ]
 
 SPEC_BY_NAME = {s.name: s for s in STREAM_SPECS}
@@ -163,6 +177,7 @@ _SINGLE: dict[str, Callable[..., np.ndarray]] = {
     "stata_kiss32": lambda fam, al, seed, n: stata.generate("kiss32", fam, seed, n),
     **{m: (lambda mode: lambda fam, al, seed, n: vba.generate(mode, fam, seed, n))(m) for m in vba.MODES},
     **{m: (lambda mode: lambda fam, al, seed, n: atp.generate(mode, fam, seed, n))(m) for m in atp.MODES},
+    **{g: (lambda gen: lambda fam, al, seed, n: spss.generate(gen, fam, seed, n))(g) for g in spss.GENERATORS},
 }
 
 
@@ -183,6 +198,8 @@ def generate_many(spec: StreamSpec, seeds: list[int], length: int) -> np.ndarray
         return vba.generate_many(spec.generator, spec.variant or spec.family, seeds, length)
     if spec.generator in atp.MODES:                    # vectorised over seeds
         return atp.generate_many(spec.generator, spec.variant or spec.family, seeds, length)
+    if spec.generator in spss.GENERATORS:
+        return spss.generate_many(spec.generator, spec.family, seeds, length)
     if spec.generator.startswith("stata_"):            # vectorised over seeds
         return stata.generate_many(spec.generator[6:], spec.variant or spec.family, seeds, length)
     out = np.empty((len(seeds), length), dtype=np.float64)

@@ -128,10 +128,15 @@ found under a seed already known from the same page.
 
 File-type tier (`screen` only): a data file saved by a program gets an extra pass against only that
 program's generators (`config.NATIVE_GENERATORS`: `.dta` → Stata, `.rds`/`.rdata`/`.rda` → R,
-`.mat` → MATLAB, Excel files → VBA and the ToolPak, `.sav` → SPSS once indexed), at every seed.
-- It only runs for generators that are in the loaded index. The main index holds no VBA or ToolPak
-  streams, so Excel files get the pass only with `--index ~/.cache/rngdetect/index_vba` (or
-  `index_atp`).
+`.mat` → MATLAB, Excel files → the ToolPak, `.sav`/`.zsav`/`.por` → SPSS and NumPy legacy uniform, which is SPSS's
+Mersenne Twister), at every seed.
+- It only runs for generators that are in the loaded index. The main index holds no ToolPak or SPSS
+  streams, so Excel files get the pass only with `--index ~/.cache/rngdetect/index_atp`, and SPSS
+  files only with `index_spss`.
+- VBA is opt-in (`config.OPT_IN_GENERATORS`): left out of default index builds and of this pass.
+  The VBA screen found nothing in 19,556 spreadsheet articles (15.3 M sequences, all VBA streams,
+  including the unseeded session) where the main index found 88 papers in the same 110k-article
+  set, so it was stopped on 2026-11-17 at 4,890 of 30,492 units (`runs/vba_screen/run`, resumable).
 - The smaller search lowers the bar by log2(all streams / native streams), less one bit for
   testing a second family. Under the main index that is about 1.9 bits for Stata, 2.3 for R and
   1 for MATLAB, under one extra data point.
@@ -275,7 +280,7 @@ rngdetect verify runs/x/paper.pdf.<hash>.json --table   # outline of the generat
 
 Run it as `rngdetect` or `python -m rngdetect.cli` (there is no `python -m rngdetect`).
 
-- `build-index` with no options builds every generator into one index. The indexes on this
+- `build-index` with no options builds every generator except the opt-in ones (VBA) into one index. The indexes on this
   machine are split: the main one was built with
   `--generators numpy_,python_random,r_mt,matlab,stata_`, VBA with
   `--generators vba_ --out ~/.cache/rngdetect/index_vba` and the ToolPak with
@@ -326,6 +331,9 @@ indexes are kept apart and used with `--index`:
 - `index_vba`: 6,630 streams (1,105 seeds × 3 seeding modes, minus `Rnd(-0)`, plus the one
   unseeded stream, each uniform and `NORM.S.INV`), 2.4 GB.
 - `index_atp`: 4,380 streams (Windows seeds up to 32767 only), 1.6 GB.
+- `index_spss`: 123 streams (`--generators spss_ --out ~/.cache/rngdetect/index_spss`): MC uniform and
+  normal and MT normal for the 41 seeds of the SPSS 32 export in `~/.cache/rngdetect/spss_export`
+  (`rngdetect/generators/spss.py`).
 
 ## Europe PMC tables (corpus run)
 

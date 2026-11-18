@@ -23,7 +23,8 @@ def test_native_suffix_and_ids(small_index_dir):
     ids = native_stream_ids(index, ".dta")
     assert ids is not None and all(index.spec(i).generator.startswith("stata_") for i in ids)
     assert native_stream_ids(index, ".csv") is None
-    assert native_stream_ids(index, ".sav") is None        # no SPSS generator indexed
+    sav = native_stream_ids(index, ".sav")                 # SPSS MT uniform = NumPy legacy uniform
+    assert sav is not None and all(index.spec(i).name.startswith("numpy_legacy:uniform") for i in sav)
 
 
 def test_native_tier_finds_off_shortlist_seed(small_index_dir):
