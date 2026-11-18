@@ -20,7 +20,11 @@ What --apply does to each repo that needs it (a dirty working tree is skipped, n
      reachable on GitHub. A public repo, or one outside ORG, is refused.
 Every result is appended to runs/repo_agents/identity_fixes.tsv.
 
-`gh` needs the delete_repo scope once: gh auth refresh -h github.com -s delete_repo
+Deleting needs GitHub's repository-administration right. Give it for this org only: a
+fine-grained personal access token with resource owner Metascience-Observatory-Reproductions,
+"All repositories", Administration: Read and write, saved (and nothing else) in TOKEN_FILE with mode
+600. The script passes it to `gh` alone, as GH_TOKEN; git pushes use your usual login. Without the
+file, `gh` uses its own login, which needs the delete_repo scope.
 """
 from __future__ import annotations
 
@@ -42,6 +46,8 @@ PAPERS = Path("/home/dan/Dropbox/AAA_METASCIENCE_OBSERVATORY/forensic_metascienc
 BACKUP = Path(os.environ.get("FIX_REPO_BACKUP", Path.home() / "metascience_repo_backups"))
 LOG = HERE / "runs" / "repo_agents" / "identity_fixes.tsv"
 GH = os.environ.get("FIX_REPO_GH", "gh")   # tests point this at a fake
+TOKEN_FILE = Path(os.environ.get("FIX_REPO_TOKEN_FILE",
+                                 Path.home() / ".config" / "metascience" / "github_reproductions_admin_token"))
 
 # A run log or run_meta file: not needed to reproduce anything, and it records local paths.
 LOG_FILE = re.compile(r"(^|/)(run_meta[^/]*\.json|[^/]*run_meta\.json|[^/]*screen[^/]*log[^/]*|[^/]*stdout[^/]*\.txt|[^/]*\.log)$",
@@ -58,7 +64,13 @@ def git(repo: Path, *args: str, check: bool = True, env: dict | None = None) -> 
 
 
 def gh(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run([GH, *args], capture_output=True, text=True, timeout=300)
+    """`gh`, with the org-only admin token when TOKEN_FILE holds one (never printed)."""
+    env = dict(os.environ)
+    if TOKEN_FILE.is_file():
+        if TOKEN_FILE.stat().st_mode & 0o077:
+            raise RuntimeError(f"{TOKEN_FILE} is readable by others; run: chmod 600 {TOKEN_FILE}")
+        env["GH_TOKEN"] = TOKEN_FILE.read_text().strip()
+    return subprocess.run([GH, *args], capture_output=True, text=True, timeout=300, env=env)
 
 
 # ------------------------------------------------------------------------------------- findings
@@ -79,9 +91,17 @@ def path_files(repo: Path) -> set[str]:
     return {n for n in out.split("\n") if n}
 
 
+def pending_file(repo: Path) -> Path:
+    """Written after a local rewrite, removed once GitHub has the new history: a rerun after a
+    failed GitHub step finishes the job instead of seeing a clean local repo and skipping it."""
+    return repo / ".git" / "fix_repo_identity_pending.json"
+
+
 def problems(repo: Path, paths: bool) -> dict:
     bad = sorted(e for e in emails(repo) if not e.endswith(NOREPLY))
     p = {"emails": bad}
+    if pending_file(repo).exists():
+        p["github_not_yet_recreated"] = True
     if paths:
         p["log_files"] = sorted(log_files(repo))
         p["path_files"] = sorted(path_files(repo) - set(p["log_files"]))
@@ -172,19 +192,27 @@ def github(repo: Path) -> tuple[str | None, str]:
     return f"{ORG}/{repo.name}", ""
 
 
-def recreate(repo: Path, full: str) -> str:
-    view = gh("repo", "view", full, "--json", "visibility,description")
-    description = ""
-    if view.returncode == 0:
-        info = json.loads(view.stdout or "{}")
-        if info.get("visibility") != "PRIVATE":
-            raise RuntimeError(f"GitHub reports {full} as {info.get('visibility')}; refused (only private repos are recreated)")
-        description = info.get("description") or ""
+def github_check(full: str) -> dict:
+    """Before anything is rewritten: GitHub must show the repo private, and the token must be
+    allowed to administer it. Returns {"exists", "description"}."""
+    view = gh("repo", "view", full, "--json", "visibility,description,viewerPermission")
+    if view.returncode != 0:
+        return {"exists": False, "description": ""}
+    info = json.loads(view.stdout or "{}")
+    if info.get("visibility") != "PRIVATE":
+        raise RuntimeError(f"GitHub reports {full} as {info.get('visibility')}; refused (only private repos are recreated)")
+    if info.get("viewerPermission") not in (None, "ADMIN"):
+        raise RuntimeError(f"the GitHub token cannot administer {full} ({info.get('viewerPermission')}); nothing changed")
+    return {"exists": True, "description": info.get("description") or ""}
+
+
+def recreate(repo: Path, full: str, state: dict) -> str:
+    if state["exists"]:
         d = gh("repo", "delete", full, "--yes")
-        if d.returncode != 0:
+        if d.returncode != 0 and gh("repo", "view", full).returncode == 0:
             raise RuntimeError(f"gh repo delete: {(d.stderr or d.stdout).strip()[:300]}")
     # A missing repo (deleted on an earlier, interrupted run) is simply created.
-    c = gh("repo", "create", full, "--private", "--description", description[:350])
+    c = gh("repo", "create", full, "--private", "--description", state["description"][:350])
     if c.returncode != 0:
         raise RuntimeError(f"gh repo create: {(c.stderr or c.stdout).strip()[:300]}")
     git(repo, "push", "--quiet", "origin", "--all")
@@ -204,14 +232,25 @@ def fix(repo: Path, paths: bool) -> tuple[str, str]:
     full, why = github(repo)
     if not full and why != "no remote":
         return "refused", why
-    BACKUP.mkdir(parents=True, exist_ok=True)
-    bundle = BACKUP / f"{repo.name}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.bundle"
-    git(repo, "bundle", "create", str(bundle), "--all")
-    rewrite(repo, paths)
-    left = problems(repo, paths)
-    if needs_fix(left):
-        return "error", f"still: {left}; backup {bundle}"
-    status = recreate(repo, full) if full else "rewritten (no remote)"
+    pending = pending_file(repo)
+    if pending.exists():
+        # Rewritten on an earlier run whose GitHub step failed: only that step is left.
+        state = json.loads(pending.read_text())
+        bundle = state.get("bundle", "")
+    else:
+        state = github_check(full) if full else {}
+        BACKUP.mkdir(parents=True, exist_ok=True)
+        bundle = str(BACKUP / f"{repo.name}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.bundle")
+        git(repo, "bundle", "create", bundle, "--all")
+        rewrite(repo, paths)
+        left = {k: v for k, v in problems(repo, paths).items() if k != "github_not_yet_recreated"}
+        if needs_fix(left):
+            return "error", f"still: {left}; backup {bundle}"
+        if not full:
+            return "rewritten (no remote)", f"backup {bundle}"
+        pending.write_text(json.dumps({**state, "bundle": bundle}))
+    status = recreate(repo, full, state)
+    pending.unlink()
     return status, f"backup {bundle}"
 
 

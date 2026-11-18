@@ -21,13 +21,14 @@ FAKE_GH = r'''#!/usr/bin/env python3
 import json, os, shutil, subprocess, sys
 a = sys.argv[1:]
 with open(os.environ["FAKE_GH_LOG"], "a") as fh:
-    fh.write(json.dumps(a) + "\n")
+    fh.write(json.dumps(a + (["TOKEN=" + os.environ["GH_TOKEN"]] if os.environ.get("GH_TOKEN") else [])) + "\n")
 bare = os.environ["FAKE_GH_BARE"]
 if a[:2] == ["repo", "view"]:
     if not os.path.isdir(bare):
         sys.exit(1)
     vis = os.environ.get("FAKE_GH_VISIBILITY", "PRIVATE")
-    print(vis if "-q" in a else json.dumps({"visibility": vis, "description": "A title"}))
+    print(vis if "-q" in a else json.dumps({"visibility": vis, "description": "A title",
+                                            "viewerPermission": os.environ.get("FAKE_GH_PERM", "ADMIN")}))
 elif a[:2] == ["repo", "delete"]:
     shutil.rmtree(bare)
 elif a[:2] == ["repo", "create"]:
@@ -75,6 +76,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setenv("FIX_REPO_BACKUP", str(tmp_path / "backup"))
     monkeypatch.setenv("FAKE_GH_LOG", str(tmp_path / "gh.log"))
     monkeypatch.setenv("FAKE_GH_BARE", str(bare))
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setenv("FIX_REPO_TOKEN_FILE", str(tmp_path / "no-token"))
     spec = importlib.util.spec_from_file_location(
         "fix_repo_identity", Path(__file__).resolve().parents[1] / "scripts" / "fix_repo_identity.py")
     mod = importlib.util.module_from_spec(spec)
@@ -146,3 +149,39 @@ def test_relativize():
     spec.loader.exec_module(m)
     assert m.relativize('"/home/dan/x/P/R/a.csv" and C:\\Users\\dan\\R\\b', "R", "P") == '"<repo>/a.csv" and <repo>/b'
     assert m.relativize("/home/dan/PR/a", "R", "P") == "<local path>", "a name must be a whole path segment"
+
+
+def test_the_org_token_file_goes_to_gh_only(world, monkeypatch):
+    tok = world["tmp"] / "token"
+    tok.write_text("github_pat_TEST\n")
+    tok.chmod(0o644)
+    monkeypatch.setattr(world["mod"], "TOKEN_FILE", tok)
+    head = g(world["repo"], "rev-parse", "HEAD")
+    assert world["mod"].main(["--apply", str(world["root"])]) == 1, "a token others can read is refused"
+    assert not (world["tmp"] / "gh.log").exists()
+    assert g(world["repo"], "rev-parse", "HEAD") == head, "refused before anything was rewritten"
+    tok.chmod(0o600)
+    assert world["mod"].main(["--apply", str(world["root"])]) == 0
+    assert all(c[-1] == "TOKEN=github_pat_TEST" for c in world["calls"]())
+
+
+def test_no_admin_right_changes_nothing(world, monkeypatch):
+    monkeypatch.setenv("FAKE_GH_PERM", "WRITE")
+    head = g(world["repo"], "rev-parse", "HEAD")
+    assert world["mod"].main(["--apply", str(world["root"])]) == 1
+    assert g(world["repo"], "rev-parse", "HEAD") == head
+
+
+def test_a_failed_github_step_is_finished_by_a_rerun(world, monkeypatch):
+    mod = world["mod"]
+    real = mod.recreate
+    monkeypatch.setattr(mod, "recreate", lambda *a: (_ for _ in ()).throw(RuntimeError("network down")))
+    assert mod.main(["--apply", str(world["root"])]) == 1
+    assert mod.pending_file(world["repo"]).exists()
+    assert mod.problems(world["repo"], False) == {"emails": [], "github_not_yet_recreated": True}
+    monkeypatch.setattr(mod, "recreate", real)
+    assert mod.main(["--apply", str(world["root"])]) == 0
+    assert not mod.pending_file(world["repo"]).exists()
+    remote = subprocess.run(["git", "--git-dir", str(world["bare"]), "log", "--all", "--format=%ae"],
+                            capture_output=True, text=True, check=True).stdout.split()
+    assert set(remote) == {NOREPLY}
