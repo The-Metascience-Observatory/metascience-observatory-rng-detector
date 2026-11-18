@@ -106,6 +106,11 @@ for R in repos:
     check(not status.strip(), "working tree clean (everything committed)")
     log = subprocess.run(["git", "-C", str(R), "log", "--format=%B"], capture_output=True, text=True).stdout
     check("Co-Authored-By:" in log or "Prepared with AI assistance" in log, "commit trailer present")
+    emails = set(subprocess.run(["git", "-C", str(R), "log", "--format=%ae%n%ce"], capture_output=True, text=True).stdout.split())
+    personal = sorted(e for e in emails if not re.search(r"@users\.noreply\.github\.com$|^noreply@anthropic\.com$|"
+                                                          r"@example\.(com|invalid)$|@localhost$", e))
+    check(not personal, "commits use the GitHub username address only (no personal email)"
+          + (f": {len(personal)} other address(es) in the history" if personal else ""))
     remote = subprocess.run(["git", "-C", str(R), "remote", "-v"], capture_output=True, text=True).stdout
     check(not remote.strip() or "Metascience-Observatory-Reproductions" in remote, "remote, if any, is the reproductions org")
     if (R / "compare.csv").exists():

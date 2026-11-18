@@ -51,6 +51,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
 PY = "/home/dan/anaconda3/bin/python"
+GIT_EMAIL = "7319436+delton137@users.noreply.github.com"   # GitHub user delton137
 OUT = HERE / "runs" / "repo_agents"
 SETTLE_MIN = 15
 TRIAGE_BATCH = 5
@@ -126,6 +127,9 @@ def gate(d: Path, run: bool) -> tuple[bool, str]:
 def env() -> dict:
     e = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
              PYTHONDONTWRITEBYTECODE="1")
+    # Commits carry Dan's GitHub username address only, never a personal email (env beats `git -c`).
+    for who in ("AUTHOR", "COMMITTER"):
+        e[f"GIT_{who}_NAME"], e[f"GIT_{who}_EMAIL"] = "Dan Elton", GIT_EMAIL
     return e
 
 

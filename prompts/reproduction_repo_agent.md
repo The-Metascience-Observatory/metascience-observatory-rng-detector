@@ -378,7 +378,9 @@ the link back.
    README doesn't contradict it. Then add the Important notice after the Paper section:
    `/home/dan/anaconda3/bin/python scripts/add_important.py {PAPER_FOLDER}` (from the rngdetect
    repository).
-4. `git add -A`. Confirm nothing under `sources/` is staged, then commit. End the commit message
+4. `git add -A`. Confirm nothing under `sources/` is staged, then commit. Never set or pass a
+   git name or email (`git config user.*`, `-c user.email`, `--author`); the commit identity is
+   set for you, and a personal email in the history fails the QA gate. End the commit message
    with the line `{COMMIT_TRAILER}`.
 5. Run the QA gate from the rngdetect repository:
    `/home/dan/anaconda3/bin/python scripts/check_repo.py {PAPER_FOLDER}`. It must end in
