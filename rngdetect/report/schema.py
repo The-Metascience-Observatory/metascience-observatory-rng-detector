@@ -9,6 +9,7 @@ import numpy as np
 from ..index.lookup import StreamIndex
 from ..match.ordered import Block
 from ..match.evidence import log10_chance
+from ..match.jitter import ARTEFACT as JITTER_ARTEFACT, FIGURE_KINDS, block_is_jitter
 from ..match.scoring import tier
 from ..match.sorted_match import SortedHit
 from ..match.trend import TrendHit
@@ -70,19 +71,26 @@ def hit_from_block(seq: Sequence, b: Block, index: StreamIndex) -> Hit:
     vr = float(np.ptp(seq.values)) or 1.0
     rel = b.fit.max_abs_resid / vr
     t = tier("ordered", b.n_fit, b.excess_bits, seq.role_hint, p.source_kind)
+    role = seq.role_hint
+    extra = {"clipped_indices": b.clipped, "stream_offset_of_obs0": b.offset}
+    other = (p.extra or {}).get("other_axis")
+    if (role != "jitter" and other is not None and p.source_kind in FIGURE_KINDS and len(other) >= b.obs_end
+            and block_is_jitter(spec.name, seq.values[idx], np.asarray(other)[idx])):
+        extra["jitter_block"] = {"tier": t, "role": role}      # restore_both_axes may undo it
+        extra["artefact"] = JITTER_ARTEFACT
+        role, t = "jitter", 3
     loc = scale = None
     obs_du = None
     if seq.calibration is not None:
         c = seq.calibration
         loc, scale = float(c(b.fit.a)), float(c.b * b.fit.b)
         obs_du = [float(v) for v in c(seq.values[idx])]
-    return Hit(t, "ordered", p.source_kind, p.file, p.locator, p.family, p.axis, p.scope, seq.role_hint,
+    return Hit(t, "ordered", p.source_kind, p.file, p.locator, p.family, p.axis, p.scope, role,
                spec.name, seed, b.stream_position, b.n_fit, b.obs_start, b.obs_end,
                b.fit.a, b.fit.b, b.fit.r, b.fit.fisher_z, b.fit.max_abs_resid, rel, len(b.clipped),
                b.excess_bits, log10_chance(b.excess_bits), spec.snippet(seed), loc, scale,
                [float(v) for v in seq.values[idx]], [float(v) for v in gen], obs_du,
-               p.extra.get("member_indices"), list(p.bbox) if p.bbox else None,
-               {"clipped_indices": b.clipped, "stream_offset_of_obs0": b.offset})
+               p.extra.get("member_indices"), list(p.bbox) if p.bbox else None, extra)
 
 
 def hit_from_sorted(seq: Sequence, h: SortedHit, index: StreamIndex) -> Hit:

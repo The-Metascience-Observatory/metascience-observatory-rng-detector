@@ -17,6 +17,7 @@ from . import config
 from .index.lookup import StreamIndex
 from .match.ordered import match_ordered, scan_streams
 from .match.sorted_match import match_sorted
+from .match.jitter import settle_jitter_blocks
 from .match.scoring import corroborate
 from .match.paired import MAX_OFFSET as PAIRED_MAX_OFFSET, MIN_POINTS as PAIRED_MIN_POINTS, match_paired
 from .match.trend import match_trend_many
@@ -212,6 +213,7 @@ def screen_sequences(seqs: list[Sequence], index: StreamIndex, deep: bool = Fals
                                   backend=backend):
                 hits.append(hit_from_paired(s, h, index, s.covariate))
                 done.add(i)
+    settle_jitter_blocks(hits)
     corroborate(hits)
     return hits
 
@@ -281,6 +283,7 @@ def screen_file(path: str | Path, index_dir: Path | None = None, deep: bool = Fa
             screen_sequences(seqs, index, deep=deep, gpu=gpu, matchers=tuple(matchers), hits=hits)
         except _Timeout:
             # keep what the earlier passes found; the later passes did not finish
+            settle_jitter_blocks(hits)
             corroborate(hits)
             result["error"] = f"timeout after {FILE_TIMEOUT_S}s (hits are those found before it)"
         result["hits"] = [h.to_dict() for h in sorted(hits, key=lambda h: (h.tier, -h.n))]

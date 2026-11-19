@@ -281,6 +281,8 @@ def verify_shard(task: tuple) -> dict:
             for b in scan_streams(s, index, ids):
                 hits.append(_hit_record(hit_from_block(s, b, index), s, shard))
                 matched.add(i)
+    from ..match.jitter import settle_jitter_blocks
+    settle_jitter_blocks(hits)          # a block judged plot jitter whose other axis matched too is data
     return {"shard": shard, "hits": hits, "verify_seconds": round(time.time() - t0, 2), "verify_errors": n_err,
             "fp_candidates": int(sum(len(c) for c in fp_c)), "corr_candidates": int(sum(len(c) for c in corr_c)),
             "other_columns_skipped": n_other_skipped, "verify_error_first": first_err}

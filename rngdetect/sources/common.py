@@ -181,9 +181,13 @@ def sequences_from_family(fam: Family, kind: str, file: str, locator: str, name:
     bbox = fam.bbox
     out: list[Sequence] = []
 
-    def mk(values, axis, role, scope, calib, extra=None, cov=None, cov_label="", other_vals=None):
+    def mk(values, axis, role, scope, calib, extra=None, cov=None, cov_label="", other_vals=None, strip=False):
         ex = {**fam.extra, **(extra or {})}
-        if role != "jitter" and other_vals is not None and strip_jitter(values, other_vals, fam.panel, axis):
+        if other_vals is not None:
+            # the same markers' positions on the other axis, in the same order: the post-match
+            # jitter test (rngdetect/match/jitter.py) compares a matched block with them
+            ex["other_axis"] = [float(v) for v in other_vals]
+        if strip or (role != "jitter" and other_vals is not None and strip_jitter(values, other_vals, fam.panel, axis)):
             role = "jitter"
             ex["artefact"] = "plot jitter: a narrow strip along this axis, spread along the other"
         prov = Provenance(kind, file, locator, name, axis, scope, bbox, ex)
@@ -196,9 +200,13 @@ def sequences_from_family(fam: Family, kind: str, file: str, locator: str, name:
         # the other axis is a trend covariate only when it is itself a continuous variable
         cov_ok = other_role in ("data", "unknown")
         olabel = "y" if axis == "x" else "x"
+        # A family that is one jittered strip along this axis is jitter in every sub-group too:
+        # re-testing a cluster on its own made it data again (2026-11-18 audit: 15 of 150 plot-jitter
+        # screen artefacts).
+        strip = hint != "jitter" and strip_jitter(vals, other, fam.panel, axis)
         out.append(mk(vals, axis, hint, "family", calib, {"n_markers": len(fam.markers)},
-                      other if cov_ok else None, olabel if cov_ok else "", other_vals=other))
-        if hint != "jitter" and len(clusters) > 1:
+                      other if cov_ok else None, olabel if cov_ok else "", other_vals=other, strip=strip))
+        if hint != "jitter" and not strip and len(clusters) > 1:
             for k, idx in enumerate(clusters):
                 if len(idx) >= config.MIN_POINTS:
                     out.append(mk(vals[idx], axis, hint, f"cluster {k}", calib,
