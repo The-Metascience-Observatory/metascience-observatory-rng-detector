@@ -93,9 +93,9 @@ The findings and the kit are leads, not results. They can be incomplete:
   `/home/dan/Dropbox/AAA_METASCIENCE_OBSERVATORY/AA_forensic_metascience/metascience-observatory-rng-detector`.
   - `python -m rngdetect.cli screen <file.csv> --gpu --deep --jobs 1 --out <dir>` screens any CSV
     you build against every generator and seed of the main index. Use it on columns or row
-    blocks the findings did not cover. The GPU is shared, so use `--jobs 1`. VBA and the Excel
-    Analysis ToolPak are in separate indexes: for those findings add
-    `--index ~/.cache/rngdetect/index_vba` (or `index_atp`).
+    blocks the findings did not cover. The GPU is shared, so use `--jobs 1`. VBA, the Excel
+    Analysis ToolPak and SPSS's own generators are in separate indexes: for those findings add
+    `--index ~/.cache/rngdetect/index_vba` (or `index_atp`, `index_spss`).
   - **Generator names** look like `generator:distribution[:variant][:alignment][:wN]`, for example
     `stata_mt64:normal:invnormal` or `numpy_legacy:normal:odd:w1`.
     - `from rngdetect.generators import SPEC_BY_NAME, generate;

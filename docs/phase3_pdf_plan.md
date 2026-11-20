@@ -5,7 +5,19 @@
 The 1% pilot (93,450 articles) started 2026-11-16 beside the archive screen: unit
 `rngdetect-batch-pdfpilot`, 4 workers, MemoryMax 9G, output `/media/dan/24tb/rngdetect_runs/pmc_pdfs_pilot`
 (symlink `runs/pmc_pdfs_pilot`), log `runs/logs/pdf_pilot.log`, script `runs/pdf_pilot.sh`.
-As built, the hit PDFs are not kept: each hit carries URL + MD5 and is refetched for review.
+
+**As built (2026-11-19).** The design below is the plan as written; where the code differs, the code is right:
+- The command is `rngdetect pmc-pdfs --out RUN_DIR [--fraction F | --pmcids FILE] [--jobs N] [--fetch-threads M]`
+  (README, "Supplementary spreadsheets, file sets and article PDFs"). There is no `--fetchers`, `--spool-gb`
+  or `--sample`.
+- The article list comes from the mirror's bucket inventory (`_inventory/<date>/*.csv.gz`), not from a walk of
+  `metadata.json` files. Each article's record is read when its unit runs (`--metadata auto|mirror|bucket`).
+- Each worker downloads its own unit's PDFs (8 threads) and then parses them. There are no separate fetchers,
+  no spool cap and no `fetch_failed.tsv`: fetch results are in each unit's stats (`per_article`), and a unit
+  where more than half the downloads failed is retried on the next run.
+- The PDFs of articles with tier 1-2 hits are kept in `RUN_DIR/hit_pdfs/`; every hit also carries URL and MD5.
+- `export-workbench --pmc-pdfs RUN` exists.
+- The full run (fraction 1.0) is `runs/pdf_full.sh`, unit `rngdetect-batch-pdffull`.
 
 Goal: screen the plotted data in every PMC open-access article. Download each PDF on the fly,
 extract vector plot markers (and, later, scatter-plot markers in raster figures), match them against

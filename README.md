@@ -2,15 +2,15 @@
 
 Screens figures and spreadsheets for values that are, point for point, the output of a
 fixed-seed random-number generator. A hit means the plotted or tabulated numbers were produced
-by a seeded generator call (NumPy, Python `random`, R, MATLAB, Stata, Excel VBA or the Excel
-Analysis ToolPak) rather than measured, which is strong evidence of simulated data presented as
+by a seeded generator call (NumPy, Python `random`, R, MATLAB, Stata, SPSS, Excel VBA or the
+Excel Analysis ToolPak) rather than measured, which is strong evidence of simulated data presented as
 real.
 
 The method generalises the PubPeer analysis of Wang et al., *Nature Biomedical Engineering*
 2026 (doi 10.1038/s41551-026-01666-y), where the "individual participant" dots in Fig. 5 were
 shown to be `np.random.seed(42)` draws and the Fig. 6b probabilities were `RandomState(123)`
 draws. That analysis replayed one guessed program. This tool is hypothesis-free: it searches
-every point cloud or numeric column against precomputed streams of 1,105 seeds for 16
+every point cloud or numeric column against precomputed streams of 1,105 seeds for 18
 generators (the table under "Generators indexed").
 
 ## How it works
@@ -29,7 +29,7 @@ generators (the table under "Generators indexed").
    any uniform block is a window of the `random_sample` stream, whatever mix of calls preceded
    it. Shuffles, `randint` and `choice` consume single 32-bit words, so a block after an odd
    number of them sits in a word-shifted stream, which is indexed too. That makes 6 streams
-   per seed for NumPy legacy (43 stream types over all generators, 29 of them in the main
+   per seed for NumPy legacy (46 stream types over all generators, 29 of them in the main
    index), not every possible program. Code that reseeds inside a loop produces the same
    window repeatedly, which shows up as several blocks at one stream position.
 4. **Stage A** fingerprints 4 consecutive values by two affine invariants, quantised and looked
@@ -92,6 +92,7 @@ generators (the table under "Generators indexed").
 | Stata `set seed s` (Stata 14+: mt64; Stata 13 and earlier: kiss32) | `runiform()` / `uniform()` and `invnormal(runiform())`, generated natively. `rnormal()`: from a Stata export | Both generators are reimplemented from Stata's manuals and reproduce every reference value printed there (mt64 is the reference MT19937-64 `init_genrand64`; kiss32 discards 100 draws after `set seed`). The launch seed 123456789 (a fresh session) is indexed. `rnormal()` uses an undocumented rectangle-wedge-tail method, so its streams must be exported once with `scripts/stata_export_rnormal.do` (seed list from `rngdetect stata-seeds`) into `~/.cache/rngdetect/stata_export/`; until then those specs are skipped |
 | VBA `Rnd` (Excel/Access/Word macros, VB6, VBScript): `Rnd -1: Randomize s`, `Randomize s` in a fresh session, `Rnd(-s)`, and no seeding at all (every fresh session) | `a + (b-a)*Rnd` and `NORM.S.INV(Rnd)` (`WorksheetFunction.Norm_S_Inv`), generated natively | The 24-bit LCG of Microsoft KB 231847; reproduces VBA's published fresh-session values (0.7055475, 0.533424, …) and `Rnd(-1)` = 0.224007. `Randomize` is reverse-engineered and matches Wine's VBScript runtime bit for bit on nine seeds (`tests/test_vba.py`); not yet checked against Excel itself. Seeds that `Randomize` hashes to the same state are indexed once, the unseeded stream once. `NORM.S.INV(0)` (Excel `#NUM!`) is NaN in the index |
 | Excel Analysis ToolPak, Data Analysis > Random Number Generation with a Random Seed: `atp_win` (Excel for Windows) and `atp_mac` (Excel for Mac) | Uniform and Normal, generated natively | The tool is the C library's `srand(seed)` then `rand()/RAND_MAX` per cell, read from the disassembly of the Mac add-in (Excel 16.116). Windows: Microsoft's `rand()` (`x <- 214013x + 2531011`, 15 bits out), so every uniform is k/32767; seeds above 32767 are not indexed. Mac: Apple's `rand()` (`x <- 16807x mod 2^31-1`). Normal is not `NORM.S.INV`: a bisection against the Abramowitz-Stegun 26.2.17 CDF to 3e-7, reproduced as such (variant `bisect`). The Windows variant is inferred (same source, Microsoft's `rand()`), and neither has been compared with numbers produced by Excel. Unseeded runs, the fill order across several variables and the dialog's other distributions are not covered (`rngdetect/generators/atp.py`) |
+| SPSS `SET SEED` (`spss_mc`, the old default generator) and `SET RNG=MT MTINDEX` (`spss_mt`) | `spss_mc`: `RV.UNIFORM` and `RV.NORMAL`. `spss_mt`: `RV.NORMAL` (its uniform is the NumPy legacy uniform stream) | Not reimplemented: indexed from an SPSS export (`scripts/spss_export_streams.sps`, 41 seeds), in the separate `index_spss` |
 
 Seeds: 0 to 1023 plus the ones people type (42, 123, 1234, 12345, years 1990 to 2030, 31415,
 666, 777, 999, 9999, 2^31−1, 5489 (MT19937's default seed: MATLAB's default state), 123456789 (Stata's launch seed), 2000000 (SPSS's default `SET SEED`/`SET MTINDEX`), ...). See `rngdetect/generators/seeds.py`.
@@ -101,7 +102,7 @@ Programs that repeat a fixed seed when none is set (a fresh session or run gives
 | Program | Default | Covered |
 |---|---|---|
 | Stata | 123456789 at every launch | yes, both generators; hits note "also a fresh Stata session" |
-| SPSS | `SET SEED` / `SET MTINDEX` 2000000 | seed indexed for the other generators; SPSS's own generators not yet (`scripts/spss_export_streams.sps`) |
+| SPSS | `SET SEED` / `SET MTINDEX` 2000000 | yes for the 41 exported seeds, with `--index ~/.cache/rngdetect/index_spss` (`scripts/spss_export_streams.sps`) |
 | MATLAB | seed 0, which MATLAB maps to MT19937 seed 5489 | yes: `rand` natively, `randn` from the export |
 | MATLAB R2006b and earlier | `rand`/`randn` v5 generators at state 0 | with the export (`matlab_v5`, seed 0) |
 | Excel VBA `Rnd` without `Randomize` | state 327680 at session start | yes (`vba_fresh`) |
@@ -131,8 +132,9 @@ program's generators (`config.NATIVE_GENERATORS`: `.dta` → Stata, `.rds`/`.rda
 `.mat` → MATLAB, Excel files → the ToolPak, `.sav`/`.zsav`/`.por` → SPSS and NumPy legacy uniform, which is SPSS's
 Mersenne Twister), at every seed.
 - It only runs for generators that are in the loaded index. The main index holds no ToolPak or SPSS
-  streams, so Excel files get the pass only with `--index ~/.cache/rngdetect/index_atp`, and SPSS
-  files only with `index_spss`.
+  streams, so Excel files get the pass only with `--index ~/.cache/rngdetect/index_atp`. SPSS files get
+  it against the NumPy legacy uniform stream under the main index, and against SPSS's own
+  generators only with `index_spss`.
 - VBA is opt-in (`config.OPT_IN_GENERATORS`): left out of default index builds and of this pass.
   The VBA screen found nothing in 19,556 spreadsheet articles (15.3 M sequences, all VBA streams,
   including the unseeded session) where the main index found 88 papers in the same 110k-article
@@ -151,7 +153,7 @@ Mersenne Twister), at every seed.
   still find a stronger match.
 - Hits from this pass carry `extra.native_tier`, and their excess bits are measured against the
   smaller native search.
-- The corpus runners (`europepmc`, `pmc-sheets`, `fileset`) already scan every stream and do not
+- The corpus runners (`europepmc`, `pmc-sheets`, `fileset`, `pmc-pdfs`) already scan every stream and do not
   run it.
 
 - **Tier 1**: ordered, trend-plus-noise or paired match on a data axis, n ≥ 20, at least 30 bits beyond the search size.
@@ -175,7 +177,8 @@ source. Adapters live in `rngdetect/sources/` and are chosen by extension in `re
   ≥ 300 px are passed to the raster adapter; text tables are read by `fulltext_tables.py`
   (below).
 - **Tables in the paper's own full text** (`fulltext_tables.py`; JATS or Elsevier XML, HTML,
-  PDF). Every route ends in `jats_tables.grid_sequences`, so cell parsing matches the Europe
+  PDF). XML and HTML end in `jats_tables.grid_sequences` and PDF columns use the same
+  `parse_cell`, so cell parsing matches the Europe
   PMC screen (leading number, ±, CI, %, unicode minus, scientific notation and `× 10^-5`,
   decimal commas, double-encoding repair; a numeric superscript is a footnote mark, not a digit).
   - **XML:** every JATS `<table-wrap>`, plus Elsevier `ce:table` CALS tables.
@@ -293,8 +296,10 @@ Run it as `rngdetect` or `python -m rngdetect.cli` (there is no `python -m rngde
   the same name in different folders do not collide.
 - A file gets 600 s. On a timeout during matching the result keeps the hits found so far and its
   `error` says so.
-- Set `RNGDETECT_INDEX` to put the index elsewhere, `RNGDETECT_MATLAB_EXPORT` and
-  `RNGDETECT_STATA_EXPORT` for the two export folders.
+- Set `RNGDETECT_INDEX` to put the index elsewhere, and `RNGDETECT_MATLAB_EXPORT`,
+  `RNGDETECT_STATA_EXPORT` and `RNGDETECT_SPSS_EXPORT` for the three export folders.
+- `RNGDETECT_CHILD_MEM_GB` (default 3) caps the memory one file's parse may add in the corpus
+  runners. `RNGDETECT_PDF_BUCKET` replaces the PMC bucket address for `pmc-pdfs` (tests).
 - Optional programs: `Rscript` (R streams at build time), `unrar` and `7z` (archives), `soffice`
   (`.doc`), `tesseract` (text rejection in raster figures), `octave` (replay kit check).
 
@@ -305,8 +310,8 @@ at least 30 points; a usable vector sequence has at least 20.
 
 ### GPU
 
-`--gpu` moves the two dense scans to a CUDA GPU through PyTorch: the order-free window-moment
-pre-screen and the sliding correlation for coarse columns. The GPU only proposes candidates.
+`--gpu` moves the dense scans to a CUDA GPU through PyTorch: the order-free window-moment
+pre-screen, the sliding correlation for coarse columns, and the trend and paired passes. The GPU only proposes candidates.
 Every candidate is verified exactly, in float64 on the CPU, by the same code as the CPU path,
 and the tests check that both backends return identical hits.
 
@@ -393,11 +398,15 @@ rngdetect europepmc --out runs/europepmc_decoy --index ~/.cache/rngdetect/index_
     phases.
 - **Failures that stop a run** (finished units are kept; run the same command again to resume):
   - A CUDA fault: the CLI exits with status 75, which the systemd units restart on
-    (`RestartForceExitStatus=75`). A unit that faults the GPU three times is then screened
+    (`RestartForceExitStatus=75`). A unit that faults the GPU twice is then screened
     without the coarse scan.
-  - Less than 8 GB of memory available (below 12 GB no new unit is queued).
   - A worker process killed from outside (earlyoom, the OOM killer): the run stops with
     `WorkerLost` instead of waiting for a result that will never come.
+- **Low memory does not stop a run.** Below 12 GB available no new unit is queued while others
+  are in flight; below 8 GB the run waits, holding no unit, until memory is back.
+  `scripts/mem_watchdog.sh` stops the units below 7 GB.
+- A unit's stats also carry `coarse_dropped` (coarse columns given no correlation scan because
+  far too many windows passed their threshold) and `coarse_scans_cut` when either happened.
 - `--cpu` runs without the GPU: fingerprint matching only, no coarse scan. `--max-articles` and
   `--shards` are for quick tests.
 - **Checks**:
@@ -407,13 +416,13 @@ rngdetect europepmc --out runs/europepmc_decoy --index ~/.cache/rngdetect/index_
     among the 300 real articles.
   - The decoy index measures the chance-hit rate on real shards.
 
-### Supplementary spreadsheets and file sets
+### Supplementary spreadsheets, file sets and article PDFs
 
-Two more runners send other inputs through the same three-stage pipeline (`corpus/europepmc.py`
+Three more runners send other inputs through the same three-stage pipeline (`corpus/europepmc.py`
 `run_units`), with the same resume, stop and restart behaviour:
 
 - `rngdetect pmc-sheets --out RUN [--pmcids LIST]` screens the supplementary spreadsheets
-  (xlsx, xls, csv, tsv) of the shared PMC Open Access mirror, by default
+  (xlsx, xlsm, xls, csv, tsv) of the shared PMC Open Access mirror, by default
   `/media/dan/24tb/corpora/pmc_oa`, which is only read.
   - One unit is a few articles of one four-digit shard folder; results are in
     `RUN/sheets/<unit>.jsonl|.stats.json|.done`.
@@ -429,6 +438,21 @@ Two more runners send other inputs through the same three-stage pipeline (`corpu
   - Ordered data only: raster plots and sorted values stay with `rngdetect screen`.
   - `scripts/set_prepare.py PROJECT WORK_DIR` inventories a set and extracts its archives into
     `WORK_DIR/archives/` (a second ROOT); `scripts/set_report.py` builds the per-paper report.
+  - `--ext sav,docx` narrows the file types; `--min-bytes`/`--max-bytes` pick a size tier (run big
+    files with fewer `--jobs`); `--cache-list` reuses the folder walk between tiers and restarts.
+- `rngdetect pmc-pdfs --out RUN [--fraction F | --pmcids LIST]` streams article PDFs from the
+  public `pmc-oa-opendata` bucket and screens their vector plot markers and text tables. One unit
+  is 25 articles (`--unit-articles`), in `RUN/pdfs/`.
+  - The article list is the latest version of each PMCID in the mirror's bucket inventory. A
+    fraction is chosen by a hash of the PMCID, so a pilot is a fixed set that a larger run
+    contains. The list and its selection are kept in `RUN/articles.txt` and `articles.json`; a
+    run folder is not reused for a different selection.
+  - Each PDF is MD5-checked, parsed in a forked child, and deleted after its unit, except the
+    PDFs of articles with tier 1-2 hits, which are kept in `RUN/hit_pdfs/`.
+  - `--fetch-threads` (default 8) sets the downloads at once per worker. `--metadata` says where
+    each article's record with its PDF link is read: `auto` (default: the mirror's copy, the
+    bucket while the mirror disk is slow), `mirror` or `bucket`.
+  - Margin 36 bits. PDFs over 100 MB and historical OCR scans are skipped and counted.
 
 ### Reviewing the table hits
 
@@ -503,7 +527,7 @@ after its next sync (30 s while active, 5 min idle).
 
 ```bash
 TK=../forensic-metascience-ai-toolkit
-PYTHONPATH=$TK/src:$TK/copy_paste_detector/src:. <toolkit python> -m rngdetect.cli \
+PYTHONPATH=$TK/src:. <toolkit python> -m rngdetect.cli \
     export-workbench runs/cerebrolysin_final <papers>/cerebrolysin_papers --only-known-papers --push
 ```
 
@@ -533,15 +557,21 @@ PYTHONPATH=$TK/src:$TK/copy_paste_detector/src:. <toolkit python> -m rngdetect.c
 folder (article XML, `metadata.json`, provenance) from the corpus shards and writes its rng run.
 - `--pmc-sheets SHEETS_RUN [...]` adds the spreadsheet hits of those runs to the same papers: the
   file is copied to `<paper>/supplementary/` and rows are anchored by cell.
+- `--file-runs FILESET_RUN [...]` does the same for `fileset` runs over archive members.
+- `--pmc-pdfs PDFS_RUN [...]` adds PDF figure hits: each article with a tier 1-2 hit gets its
+  screened PDF in the paper folder and findings anchored by page and box. `--no-table-hits`
+  leaves the table run's own hits out (a project of PDF findings only).
 - `--verdicts CSV` imports the HTML reviewer's verdicts as run-scoped reviews; `--triage CSV` adds
   each paper's category to its rows' notes; `--corpus` and `--jobs` set the shard folder and the
   number of shard readers.
 - A paper that was moved into a group folder of the project (`likely_innocent/<slug>`) is updated
   where it is, and is still pushed under the project's name.
 - Needs the toolkit and `jsonschema` importable, and for `europepmc` runs the sibling checkout
-  `europePMC_screening_system` (its shard reader).
+  `europePMC_screening_system` (its shard reader), which `rngdetect europepmc` and
+  `review-tables` need too.
 
-`scripts/auto_export.py` follows running spreadsheet screens and exports each newly positive
+`scripts/auto_export.py` follows running spreadsheet, file-set and PDF screens (`--file-runs`,
+`--pdf-runs`; `--merge-into` adds PDF hits to a folder the main project already holds) and exports each newly positive
 article this way. An article whose export fails is logged, recorded in the state file under
 `failed` and retried when its hits change; the others are still exported.
 
@@ -549,12 +579,14 @@ article this way. An article whose export fails is logged, recorded in the state
 
 | script | purpose |
 |---|---|
-| `matlab_export_randn.m`, `stata_export_rnormal.do`, `spss_export_streams.sps` (written by `make_spss_export.py`) | one-off stream exports run inside MATLAB, Stata and SPSS. Nothing reads the Stata `runiform_check.csv` or the SPSS files yet |
+| `matlab_export_randn.m`, `stata_export_rnormal.do`, `spss_export_streams.sps` (written by `make_spss_export.py`) | one-off stream exports run inside MATLAB, Stata and SPSS. Nothing reads the Stata `runiform_check.csv` yet; the SPSS files are read by `generators/spss.py` |
 | `set_prepare.py`, `set_report.py` | prepare and report an author-set screen (`fileset`) |
-| `pmc_sheets_pilot_sample.py`, `pmc_sheets_batch_sample.py`, `pmc_sheets_ready.py` | pick and list articles for the spreadsheet screen |
+| `pmc_sheets_batch_sample.py`, `pmc_sheets_ready.py` | pick and list articles for the spreadsheet screen |
 | `auto_export.py`, `fetch_pmc_pdfs.py` | follow a screen into the review project; fetch article PDFs from the PMC Open Access bucket |
-| `triage_extract.py`, `check_repo.py`, `backfill_repo_kits.py` | reproduction repos: triage context, the QA gate, and copying replay kits into existing repos (`docs/reproduction_repo_rollout.md`) |
-| `build_testset.py`, `fetch_nature_oa.py`, `check_fetched.py`, `screen_testset_*.sh` | the 2,000-paper test set |
+| `triage_extract.py`, `check_repo.py`, `backfill_repo_kits.py`, `run_repo_agents.py` | reproduction repos: triage context, the QA gate, copying replay kits into existing repos, and the driver that runs the triage and repo agents (`docs/reproduction_repo_rollout.md`) |
+| `fix_recipes.py`, `fix_repo_identity.py`, `add_important.py` | one-off repairs across the reproduction repos: complete Finding programs, commit identity, the Important section |
+| `author_overlap.py`, `site_candidates.py` | reports over a project's paper folders: shared authors, and candidates for the public findings site |
+| `build_testset.py`, `fetch_nature_oa.py`, `check_fetched.py`, `screen_testset_guarded.sh` | the 2,000-paper test set (`MATCHERS`, `OUTROOT` select a pass) |
 | `mem_watchdog.sh` | stops screening units when memory runs low |
 
 ## Tests and benchmark
@@ -571,7 +603,7 @@ rounding, block recovery of the PubPeer Fig. 5 program, the shuffled Fig. 6b pro
 sorted matcher, per-group reseeding, coarse columns, rejection of real data, one seeded figure
 through PDF, SVG, PNG, xlsx and csv, and the end-to-end screen and report. Further files cover
 the Stata, VBA and ToolPak generators, the MATLAB export, the file-type tier, trend and paired
-matching, each reader (Word, archives, R/SPSS/Stata files, full-text tables), the three corpus
+matching, each reader (Word, archives, R/SPSS/Stata files, full-text tables), the four corpus
 runners, the workbench exports, replay kits, and the regressions from the 2026-11 code review
 (`tests/test_review_fixes.py`).
 
