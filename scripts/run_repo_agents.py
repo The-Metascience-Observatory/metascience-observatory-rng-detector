@@ -293,6 +293,23 @@ def push(d: Path) -> str:
     return status
 
 
+def autodraft(screen: Path, d: Path) -> None:
+    """A paper the triage leaves at the top level (B or C, not an artefact):
+    draft the journal email with Sonnet, in the background, through the
+    toolkit's `draft_batch` (the review page's "Draft email" job; nothing is
+    sent). `--new-only`: a paper is drafted once. RNG_AUTODRAFT=0 turns it
+    off (Dan, 2026-11-20)."""
+    if os.environ.get("RNG_AUTODRAFT", "1") == "0":
+        return
+    logf = OUT / "logs" / f"autodraft_{d.name}.log"
+    logf.parent.mkdir(parents=True, exist_ok=True)
+    with open(logf, "a") as fh:
+        subprocess.Popen([PY, "-m", "forensic_metascience_ai_toolkit.draft_batch", str(screen), "--only", d.name,
+                          "--new-only", "--model", "sonnet", "--workers", "1"],
+                         stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+    log(f"autodraft {d.name}: email draft started (Sonnet), log {logf.name}")
+
+
 def run_triage(batch: list[Path], a, st: State) -> None:
     if LIMITED.is_set():
         return
@@ -323,6 +340,8 @@ def run_triage(batch: list[Path], a, st: State) -> None:
             move_innocent(a.screen, d, ARTEFACT_GROUP)
         elif cat == "A" and ok:
             move_innocent(a.screen, d)
+        elif ok and cat in ("B", "C"):
+            autodraft(a.screen, d)
 
 
 def run_repo(d: Path, a, st: State) -> None:
