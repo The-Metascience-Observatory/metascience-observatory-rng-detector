@@ -28,6 +28,11 @@ Both agents run through the `claude` CLI (`--print`) on --model, at nice 10 with
 thread. The agents' `gh` and `git push` are blocked; only the driver pushes. Per-folder logs go to
 runs/repo_agents/logs/, and one row per agent run to runs/repo_rollout.csv.
 
+Billing (--auth): by default the CLI runs on the Anthropic API with the key in
+~/.config/ber/anthropic.env (ANTHROPIC_API_KEY=...). If an API run fails on billing or the key
+(credit balance too low, spend limit, invalid key), that run is repeated on the logged-in Claude
+Code subscription, and so is every later agent run of this driver. --auth subscription skips the API.
+
 --follow: keep passing every --interval seconds while any of these systemd --user units is
 active, then do one last pass and exit. Without --follow (or with --once) a single pass is made.
 """
@@ -61,6 +66,7 @@ GROUP = "likely_innocent"
 ARTEFACT_GROUP = "screen_artefacts"   # triage says the matched values are not data (e.g. plot jitter)
 ORG = "Metascience-Observatory-Reproductions"
 TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]
+API_KEY_FILE = Path.home() / ".config" / "ber" / "anthropic.env"   # ANTHROPIC_API_KEY=...; never logged
 BLOCKED = ["Bash(gh:*)", "Bash(git push:*)", "Bash(gh *)", "Bash(git push *)", "WebSearch"]
 LOCK = threading.Lock()
 RESOURCES = """
@@ -133,7 +139,55 @@ def env() -> dict:
     return e
 
 
+def api_key() -> str | None:
+    """ANTHROPIC_API_KEY from API_KEY_FILE (a `KEY=value` env file), else from the environment."""
+    try:
+        for line in API_KEY_FILE.read_text().splitlines():
+            k, _, v = line.strip().removeprefix("export ").partition("=")
+            if k.strip() == "ANTHROPIC_API_KEY" and v.strip().strip("'\""):
+                return v.strip().strip("'\"")
+    except OSError:
+        pass
+    return os.environ.get("ANTHROPIC_API_KEY") or None
+
+
+def api_unusable(tail: str) -> bool:
+    """The API run failed on billing or the key itself (out of credits, spend limit, bad key), not on
+    the paper: the same run can go to the Claude Code subscription instead."""
+    tail = tail.lower()
+    return any(s in tail for s in ("credit balance is too low", "reached your specified api usage limits",
+                                   "invalid api key", "invalid x-api-key", "authentication_error"))
+
+
 def claude(prompt: str, add_dirs: list[Path], model: str, timeout: int, log_path: Path) -> tuple[int, float]:
+    if AUTH["mode"] == "api" and not API_OUT.is_set():
+        key = api_key()
+        if key:
+            start = log_path.stat().st_size if log_path.exists() else 0
+            rc, mins = _claude(prompt, add_dirs, model, timeout, log_path, key)
+            with open(log_path, errors="replace") as fh:
+                fh.seek(start)
+                tail = fh.read()[-1500:]
+            if rc == 0 or not api_unusable(tail):
+                return rc, mins
+            API_OUT.set()
+            log("Anthropic API unusable (out of credits, spend limit or bad key): "
+                "this and later agents run on the Claude Code subscription")
+        else:
+            API_OUT.set()
+            log(f"no ANTHROPIC_API_KEY in {API_KEY_FILE}: agents run on the Claude Code subscription")
+    return _claude(prompt, add_dirs, model, timeout, log_path, None)
+
+
+def _claude(prompt: str, add_dirs: list[Path], model: str, timeout: int, log_path: Path,
+            key: str | None) -> tuple[int, float]:
+    # Billing: with a key the CLI bills the Anthropic API; without one it uses the logged-in
+    # Claude Code subscription. Never inherit a key or token from the driver's own environment.
+    e = env()
+    for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        e.pop(k, None)
+    if key:
+        e["ANTHROPIC_API_KEY"] = key
     cmd = ["nice", "-n", "10", "claude", "--print", "--model", model, "--output-format", "text",
            "--permission-mode", "acceptEdits", "--allowedTools", *TOOLS, "--disallowedTools", *BLOCKED]
     for a in add_dirs:
@@ -141,7 +195,8 @@ def claude(prompt: str, add_dirs: list[Path], model: str, timeout: int, log_path
     t0 = time.time()
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with open(log_path, "a") as fh:
-        fh.write(f"\n===== {datetime.now().isoformat(timespec='seconds')} model {model}\n")
+        via = " via Anthropic API" if key else " via Claude Code subscription"
+        fh.write(f"\n===== {datetime.now().isoformat(timespec='seconds')} model {model}{via}\n")
         fh.flush()
         # One agent at a time across every script that runs them (this driver, fix_recipes.py, ...).
         with open(OUT / "agent.lock", "w") as lk:
@@ -149,7 +204,7 @@ def claude(prompt: str, add_dirs: list[Path], model: str, timeout: int, log_path
             t0 = time.time()
             try:
                 r = subprocess.run(cmd, input=prompt, cwd=HERE, stdout=fh, stderr=subprocess.STDOUT, text=True,
-                                   timeout=timeout, env=env())
+                                   timeout=timeout, env=e)
                 rc = r.returncode
             except subprocess.TimeoutExpired:
                 fh.write("\n===== TIMEOUT\n")
@@ -162,6 +217,8 @@ def claude(prompt: str, add_dirs: list[Path], model: str, timeout: int, log_path
 
 
 LIMITED = threading.Event()
+API_OUT = threading.Event()     # the API key failed (credits, spend limit, bad key): subscription from now on
+AUTH = {"mode": "api"}          # --auth; module-level so fix_recipes.py's calls get the same default
 
 
 class State:
@@ -362,6 +419,9 @@ def main() -> None:
     ap.add_argument("screen", type=Path)
     ap.add_argument("--parallel", type=int, default=4)
     ap.add_argument("--model", default="sonnet")
+    ap.add_argument("--auth", choices=["api", "subscription"], default="api",
+                    help="billing: api (default; the key in ~/.config/ber/anthropic.env, falling back to the "
+                         "Claude Code subscription once the API is out of credits) or subscription only")
     ap.add_argument("--ai-name", default="Claude Sonnet 5.5")
     ap.add_argument("--follow", nargs="*", default=[])
     ap.add_argument("--interval", type=int, default=900)
@@ -370,6 +430,7 @@ def main() -> None:
     ap.add_argument("--no-push", dest="push", action="store_false",
                     help="build repos locally only (default: push each passing repo to GitHub, private)")
     a = ap.parse_args()
+    AUTH["mode"] = a.auth
     a.screen = a.screen.resolve()
     OUT.mkdir(parents=True, exist_ok=True)
     lockf = open(OUT / "driver.lock", "w")
