@@ -2,7 +2,8 @@
 
 The mirror (/media/dan/24tb/corpora/pmc_oa, written by the image-analysis tool's `pmc-oa-mirror`, phase
 `sheets`) is read only. Its layout is PMC12/PMC1234/PMC12345678.1/<object names>; one work unit is one
-four-digit shard folder (PMC12/PMC1234), so resume, stats and hits are per shard as in the table screen.
+four-digit shard folder (PMC12/PMC1234), or UNIT_ARTICLES articles of it (`<shard>_cNNN`) when the folder
+holds more, so resume, stats and hits are per unit as in the table screen.
 
 Matching is the table screen's pipeline (corpus/europepmc.py: GPU fingerprint lookup + fused correlation
 scan, CPU verification, then the matched seed's streams in full for the article's other columns); only the
@@ -24,7 +25,7 @@ import traceback
 from pathlib import Path
 
 from .. import config
-from .europepmc import CORPUS_MARGIN, _W, max_excess_bits, run_units
+from .europepmc import CORPUS_MARGIN, _W, prepare_sequence, run_units
 
 DEFAULT_MIRROR = Path("/media/dan/24tb/corpora/pmc_oa")
 SHEET_EXT = {".xlsx", ".xlsm", ".xls", ".csv", ".tsv"}
@@ -192,11 +193,6 @@ def parse_sheet_shard(task: tuple) -> dict:
     """Sequences of one mirror shard's spreadsheets worth matching, with their GPU query preparations."""
     name, article_dirs, max_rows, timeout, *rest = task
     exts = set(rest[0]) if rest and rest[0] else None
-    from ..index.gpu_lookup import prepare as fp_prepare
-    from ..index.lookup import StreamIndex
-    from ..match import evidence
-    from ..match.gpu_fused import FusedCorrelation
-    from ..match.ordered import COARSE_FRACTION, clip_mask
     index = _W["index"]
     t0 = time.time()
     st = {"shard": name, "articles": 0, "with_sheets": 0, "files": 0, "bytes": 0, "sequences": 0,
@@ -245,20 +241,19 @@ def parse_sheet_shard(task: tuple) -> dict:
                         continue
                     b = str(min(len(s) // 10 * 10, 100))
                     st["len_hist"][b] = st["len_hist"].get(b, 0) + 1
-                    if max_excess_bits(s.values, s.precision, index.n_streams, index.raw_length) < evidence.MARGIN_BITS:
+                    prep = prepare_sequence(s.values, s.precision, index)
+                    if prep is None:
                         continue
                     st["eligible"] += 1
                     st["eligible_len_hist"][b] = st["eligible_len_hist"].get(b, 0) + 1
-                    coarse = StreamIndex.usable_fraction(s.values, s.precision) < COARSE_FRACTION
-                    st["coarse"] += coarse
+                    st["coarse"] += prep[2]
                     prov = s.provenance.to_dict()
                     ex = dict(prov.get("extra") or {})
                     ex.update({"pmcid": pmcid_ver.split(".")[0], "pmcid_ver": pmcid_ver, "file": f.name,
                                "sheet": (prov.get("locator") or "").removeprefix("sheet ") or None})
                     prov["extra"] = ex
                     n_values += len(s.values)
-                    seqs.append((k, s.values, s.precision, prov, fp_prepare(s.values, s.precision),
-                                 FusedCorrelation.prepare(s.values, s.precision, clip_mask) if coarse else None))
+                    seqs.append((k, s.values, s.precision, prov, prep[0], prep[1]))
     except Exception as e:  # noqa: BLE001
         st["error"] = f"{type(e).__name__}: {e}"
         st["traceback"] = traceback.format_exc()

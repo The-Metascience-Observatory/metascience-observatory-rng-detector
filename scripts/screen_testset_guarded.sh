@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
-# Screen the 2,000-paper test set with a memory guard.
+# Screen the 2,000-paper test set with a memory guard. MATCHERS (default auto: every matcher) and OUTROOT
+# (default runs/testset) select a pass, e.g. MATCHERS=trend OUTROOT=runs/testset_trend JOBS=2 for trend only.
 # Runs the screen in its own process group; if MemAvailable < MIN_AVAIL_GB the whole group
 # (and only it) is stopped. Resumable: rerun to continue.
 set -u
 cd "$(dirname "$0")/.."
 B=/media/dan/500Gb/rngdetect_testset
 JOBS=${JOBS:-3}
+MATCHERS=${MATCHERS:-auto}
+OUTROOT=${OUTROOT:-runs/testset}
 MIN_AVAIL_GB=${MIN_AVAIL_GB:-8}
-LOG=runs/testset/guard.log
-mkdir -p runs/testset
+LOG=$OUTROOT/guard.log
+mkdir -p ${OUTROOT}
 
 setsid bash -c "
 for s in nature_oa retracted arxiv preprints; do
   echo \"== \$s \$(date +%T)\"
-  xargs -a $B/rngtest_\$s/_screen_list.txt -d '\n' rngdetect screen --gpu --jobs $JOBS --out runs/testset/\$s 2>&1 | grep -vE '^\[ *[0-9.]+s\] [0-9]+/[0-9]+ ' | tail -40
+  xargs -a $B/rngtest_\$s/_screen_list.txt -d '\n' rngdetect screen --gpu --jobs $JOBS --matchers $MATCHERS --out ${OUTROOT}/\$s 2>&1 | grep -vE '^\[ *[0-9.]+s\] [0-9]+/[0-9]+ ' | tail -40
 done
 echo \"ALL DONE \$(date +%T)\"
 " &
@@ -29,7 +32,7 @@ while kill -0 "$PG" 2>/dev/null; do
   fi
   n=$((n + 1))
   if [ $((n % 12)) -eq 0 ]; then
-    echo "$(date +%T) avail ${avail} GB swap_used $(free -g | awk '/Swap/ {print $3}') GB done $(cat runs/testset/*/*.json 2>/dev/null | grep -c '"file"' || true)" >> "$LOG"
+    echo "$(date +%T) avail ${avail} GB swap_used $(free -g | awk '/Swap/ {print $3}') GB done $(cat ${OUTROOT}/*/*.json 2>/dev/null | grep -c '"file"' || true)" >> "$LOG"
   fi
   sleep 5
 done

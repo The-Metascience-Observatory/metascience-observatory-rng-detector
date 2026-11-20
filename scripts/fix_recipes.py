@@ -76,7 +76,7 @@ def fix_import(repo: Path, a) -> None:
         readme.write_text(text, encoding="utf-8")
         return log(repo, "skip", "still fails: " + left[0])
     log(repo, commit_push(repo, ["README.md"], "README: Finding code imports numpy, so it runs as it stands",
-                          f"Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>", a.push))
+                          "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>", a.push))
 
 
 def fix_agent(repo: Path, a) -> None:

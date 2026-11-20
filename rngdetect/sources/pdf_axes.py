@@ -9,11 +9,18 @@ import numpy as np
 from .model import Affine
 
 _NUM = re.compile(r"^[−\-+]?\d+(?:[.,]\d+)?%?$")
+_THOUSANDS = re.compile(r"^[−\-+]?\d{1,3}(?:,\d{3})+(?:\.\d+)?%?$")     # 1,000 or 12,345.6
 
 
 def _parse(text: str) -> float | None:
-    t = text.strip().replace("−", "-").replace(",", ".").rstrip("%")
-    if not _NUM.match(text.strip()):
+    """A tick label as a number. `1,000` and `12,500` are thousands (a comma followed by exactly three
+    digits; until 2026-11-19 they read as 1.0 and 12.5); any other single comma is a decimal comma."""
+    raw = text.strip()
+    if _THOUSANDS.match(raw):
+        t = raw.replace("−", "-").replace(",", "").rstrip("%")
+    elif _NUM.match(raw):
+        t = raw.replace("−", "-").replace(",", ".").rstrip("%")
+    else:
         return None
     try:
         return float(t)

@@ -119,6 +119,8 @@ class FusedCorrelation:
         self.out_o = torch.empty(cap, **i32)
         self.out_r = torch.empty(cap, dtype=torch.float32, device=self.dev)
         self.counter = torch.zeros(1, dtype=torch.int64, device=self.dev)
+        self.dropped = 0       # queries given no scan because they overflowed the candidate buffer
+        self.overflowed = 0    # scans whose candidates were still cut at the buffer after every retry
 
     @staticmethod
     def prepare(values: np.ndarray, precision: float, clip_mask) -> tuple | None:
@@ -137,7 +139,6 @@ class FusedCorrelation:
 
     def scan(self, preps: list[tuple], max_per_query: int = MAX_PER_QUERY) -> list[list[tuple[float, int, int]]]:
         """For each prepared query: [(r, stream id, offset)] best first, at most max_per_query."""
-        t = self.t
         out: list[list] = [[] for _ in preps]
         if not preps:
             return out
@@ -166,7 +167,6 @@ class FusedCorrelation:
             NW[k] = w.sum()
             ML[k] = m
             RM[k] = rmin
-        self.dropped = getattr(self, "dropped", 0)
         for attempt in range(8):       # each pass after the first drops more queries, so the buffer soon fits
             dYC = t.from_numpy(YC).to(self.dev)
             dW = t.from_numpy(Wm).to(self.dev)
@@ -192,8 +192,9 @@ class FusedCorrelation:
             else:
                 RM[heavy] = 2.0
                 self.dropped += int(heavy.sum())
-        n = min(int(self.counter.item()), self.cap)
-        k = n
+        if cnt.sum() > self.cap:
+            self.overflowed += 1
+        k = min(int(self.counter.item()), self.cap)
         bq = self.out_b[:k].cpu().numpy()
         ss = self.out_s[:k].cpu().numpy()
         oo = self.out_o[:k].cpu().numpy()

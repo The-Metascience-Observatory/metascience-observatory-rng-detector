@@ -19,7 +19,6 @@ from .affine import Fit, Z_MIN, fit_affine, tolerance
 from . import evidence
 from .evidence import search_bits, sorted_bits
 
-GAP_FACTOR = 4.0       # a gap > GAP_FACTOR * median gap splits sorted values into clusters
 MAX_WINDOWS_SORTED = 200  # safety cap on windows sorted per stream chunk (CPU path)
 MAX_WINDOWS_GPU = 4000     # cap on candidates proposed by the GPU per cluster, best moment agreement first
 
@@ -110,18 +109,6 @@ def _streams_and_prefix(index: StreamIndex, cid: np.ndarray, L: int):
     return S, P
 
 
-def _window_moments(P: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
-    """Skewness and kurtosis of every length-n window, from prefix power sums."""
-    s1, s2, s3, s4 = ((P[k, :, n:] - P[k, :, :-n]) / n for k in range(4))
-    m2 = s2 - s1 ** 2
-    m3 = s3 - 3 * s1 * s2 + 2 * s1 ** 3
-    m4 = s4 - 4 * s1 * s3 + 6 * s1 ** 2 * s2 - 3 * s1 ** 4
-    with np.errstate(divide="ignore", invalid="ignore"):
-        g1 = m3 / m2 ** 1.5
-        g2 = m4 / m2 ** 2
-    return g1, g2
-
-
 def _candidate_windows(P: np.ndarray, n: int, g1o: float, g2o: float, tol_g: float):
     """(rows, cols, |g1| error) of windows whose skewness and kurtosis match the observed cluster.
 
@@ -162,11 +149,6 @@ def _candidate_windows(P: np.ndarray, n: int, g1o: float, g2o: float, tol_g: flo
         g2 = mm4 / mm2 ** 2
     keep = np.abs(g2 - g2o) <= 3 * tol_g
     return rows[keep], cols[keep], m3[rows[keep], cols[keep]]
-
-
-def _sliding_moments(S: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
-    """Skewness and kurtosis of every length-n window of each row of S, shape (rows, L-n+1)."""
-    return _window_moments(_prefix_sums(S), n)
 
 
 def _batch_fit(o: np.ndarray, W: np.ndarray):

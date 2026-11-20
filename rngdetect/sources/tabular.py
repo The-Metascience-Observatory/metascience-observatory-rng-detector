@@ -179,7 +179,6 @@ STATA_EXTS = (".dta",)
 SAS_EXTS = (".sas7bdat", ".xpt")
 MATLAB_EXTS = (".mat",)
 STAT_EXTS = SPSS_EXTS + STATA_EXTS + SAS_EXTS
-EXTS = SHEET_EXTS + R_EXTS + STAT_EXTS + MATLAB_EXTS
 
 
 def _labelled(df: pd.DataFrame, max_rows: int | None) -> pd.DataFrame:

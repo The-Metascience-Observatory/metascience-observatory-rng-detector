@@ -15,6 +15,41 @@ from .fingerprint import buckets, invariants, observed_min_span, pack, tolerance
 MAX_TOLERANCE = 8   # windows needing more neighbouring buckets than this are not looked up
 
 
+def key_ranges(values: np.ndarray, precision: float):
+    """(qlo, qhi, qw, usable fraction) for one observed sequence: the sorted-key ranges to look up, the
+    window index of each range, and the fraction of 4-windows precise enough to fingerprint (low for
+    coarse, rounded data). The arrays are None when no window can be looked up.
+
+    For every first-bucket neighbour i within a window's tolerance, the admissible second buckets form one
+    contiguous key range in the sorted key array. Used by `StreamIndex.query` (CPU) and
+    `gpu_lookup.prepare` (GPU), so both look up the same ranges."""
+    values = np.asarray(values, dtype=np.float64)
+    if len(values) < 4:
+        return None, None, None, 0.0
+    t1, t2, widx, span = invariants(values, observed_min_span(values))
+    if len(widx) == 0:
+        return None, None, None, 0.0
+    tol = tolerance_buckets(precision, span, t1, t2)
+    keep = tol <= MAX_TOLERANCE
+    usable = float(keep.sum()) / (len(values) - 3)
+    t1, t2, widx, tol = t1[keep], t2[keep], widx[keep], tol[keep]
+    if len(widx) == 0:
+        return None, None, None, usable
+    b1, b2 = buckets(t1), buckets(t2)
+    K = int(tol.max())
+    lo_keys, hi_keys, q_w = [], [], []
+    for i in range(-K, K + 1):
+        sel = tol >= abs(i)
+        if not sel.any():
+            continue
+        lo_keys.append(pack(b1[sel] + i, b2[sel] - tol[sel]))
+        hi_keys.append(pack(b1[sel] + i, b2[sel] + tol[sel]))
+        q_w.append(widx[sel])
+    if not lo_keys:                                   # no window has a usable tolerance (e.g. precision inf)
+        return None, None, None, usable
+    return np.concatenate(lo_keys), np.concatenate(hi_keys), np.concatenate(q_w).astype(np.int64), usable
+
+
 @dataclass
 class Candidate:
     stream_id: int
@@ -60,45 +95,16 @@ class StreamIndex:
     @staticmethod
     def usable_fraction(values: np.ndarray, precision: float) -> float:
         """Fraction of 4-windows precise enough to fingerprint. Low for coarse (rounded) data."""
-        values = np.asarray(values, dtype=np.float64)
-        if len(values) < 4:
-            return 0.0
-        t1, t2, widx, span = invariants(values, observed_min_span(values))
-        if len(widx) == 0:
-            return 0.0
-        tol = tolerance_buckets(precision, span, t1, t2)
-        return float((tol <= MAX_TOLERANCE).sum()) / (len(values) - 3)
+        return key_ranges(values, precision)[3]
 
     def query(self, values: np.ndarray, precision: float, min_support: int | None = None,
               restrict_streams: np.ndarray | None = None) -> list[Candidate]:
         values = np.asarray(values, dtype=np.float64)
-        if len(values) < 4:
-            return []
-        t1, t2, widx, span = invariants(values, observed_min_span(values))
-        if len(widx) == 0:
-            return []
-        tol = tolerance_buckets(precision, span, t1, t2)
-        keep = tol <= MAX_TOLERANCE
-        t1, t2, widx, tol = t1[keep], t2[keep], widx[keep], tol[keep]
-        if len(widx) == 0:
+        qlo, qhi, qw, _ = key_ranges(values, precision)
+        if qlo is None:
             return []
         if min_support is None:
             min_support = max(config.MIN_SUPPORT, len(values) // 100)
-        b1, b2 = buckets(t1), buckets(t2)
-        # Range queries: for every first-bucket neighbour i within tolerance, the admissible
-        # second buckets form one contiguous key range in the sorted key array.
-        K = int(tol.max())
-        lo_keys, hi_keys, q_w = [], [], []
-        for i in range(-K, K + 1):
-            sel = tol >= abs(i)
-            if not sel.any():
-                continue
-            lo_keys.append(pack(b1[sel] + i, b2[sel] - tol[sel]))
-            hi_keys.append(pack(b1[sel] + i, b2[sel] + tol[sel]))
-            q_w.append(widx[sel])
-        qlo = np.concatenate(lo_keys)
-        qhi = np.concatenate(hi_keys)
-        qw = np.concatenate(q_w)
         id_parts, off_parts = [], []
         total = 0
         for keys, sids, spos in self.shards:

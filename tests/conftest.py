@@ -1,5 +1,3 @@
-import os
-import numpy as np
 import pytest
 
 from rngdetect.generators import STREAM_SPECS

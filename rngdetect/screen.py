@@ -324,7 +324,9 @@ def _worker(args):
                "provenance": stamp(), "options": {"deep": bool(deep), "gpu": bool(gpu), "matchers": list(matchers)}}
     finally:
         signal.alarm(0)
-    out.write_text(json.dumps(res))
+    tmp = out.with_name(out.name + ".tmp")          # a kill mid-write must not leave a cut file that
+    tmp.write_text(json.dumps(res))                 # the next run takes for a finished result
+    tmp.replace(out)
     best = min((h["tier"] for h in res["hits"]), default=None)
     return path, f"tier {best}" if best else ("error" if res["error"] else "clean")
 

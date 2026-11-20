@@ -9,8 +9,8 @@ Archive contents are untrusted. Members are never extracted under their own name
 absolute paths and links cannot escape), only read into files this module names; tar links and
 devices are not read. Size caps stop decompression bombs: MAX_MEMBER_BYTES per member and
 MAX_TOTAL_BYTES per archive, both checked while copying, not trusted from the header. Encrypted
-members, macOS resource forks (`__MACOSX/`, `._x`) and anything over the caps are skipped and
-recorded in SKIPPED.
+members and anything over the caps are skipped and recorded in SKIPPED; macOS resource forks
+(`__MACOSX/`, `._x`) are skipped without a record.
 
 Readers: .zip, .tar* and .gz with the standard library; .rar with `unrar`; .7z with `7z`. Neither
 binary is allowed to prompt for a password (`-p-` / `-p`, stdin closed).

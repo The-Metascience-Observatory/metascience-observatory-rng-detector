@@ -150,78 +150,62 @@ def cmd_export_workbench(a):
     print(json.dumps(short, indent=1))
 
 
-def cmd_europepmc(a):
-    from .corpus.europepmc import CORPUS_MARGIN, DEFAULT_CORPUS, run
+def _corpus_run(a, run):
+    """Run a corpus screen (`run()` returns its totals). Without --cpu it needs CUDA. A GPU fault leaves the
+    CUDA context unusable, so the command exits with GPU_FAULT_EXIT; a rerun resumes on a fresh one."""
+    from .corpus.europepmc import GPU_FAULT_EXIT, GpuFault
     if not a.cpu:
         from .match.gpu import available
         if not available():
             sys.exit("the corpus run needs PyTorch with CUDA (or pass --cpu for fingerprint matching only)")
+    try:
+        return run()
+    except GpuFault as e:
+        print(f"GPU fault: {e}", flush=True)
+        sys.exit(GPU_FAULT_EXIT)
+
+
+def cmd_europepmc(a):
+    from .corpus.europepmc import CORPUS_MARGIN, DEFAULT_CORPUS, run
     shards = a.shards.split(",") if a.shards else None
     if a.shard_list:
         shards = [l.strip() for l in Path(a.shard_list).read_text().split() if l.strip()]
-    tot = run(Path(a.out), Path(a.corpus or DEFAULT_CORPUS), shards, jobs=a.jobs, index_dir=a.index,
+    tot = _corpus_run(a, lambda: run(Path(a.out), Path(a.corpus or DEFAULT_CORPUS), shards, jobs=a.jobs, index_dir=a.index,
               margin=a.margin_bits if a.margin_bits is not None else CORPUS_MARGIN, gpu=not a.cpu,
-              nice=a.nice, max_articles=a.max_articles)
+              nice=a.nice, max_articles=a.max_articles))
     print(json.dumps(tot))
 
 
 def cmd_pmc_sheets(a):
     from .corpus.europepmc import CORPUS_MARGIN
     from .corpus.pmc_sheets import DEFAULT_MIRROR, FILE_TIMEOUT, MAX_ROWS, run
-    if not a.cpu:
-        from .match.gpu import available
-        if not available():
-            sys.exit("the corpus run needs PyTorch with CUDA (or pass --cpu for fingerprint matching only)")
     pmcids = None
     if a.pmcids:
         pmcids = {l.strip().split()[0] for l in Path(a.pmcids).read_text().splitlines() if l.strip()}
-    from .corpus.europepmc import GPU_FAULT_EXIT, GpuFault
-    try:
-        tot = run(Path(a.out), Path(a.mirror or DEFAULT_MIRROR), pmcids, jobs=a.jobs, index_dir=a.index,
-                  margin=a.margin_bits if a.margin_bits is not None else CORPUS_MARGIN, gpu=not a.cpu,
-                  nice=a.nice, max_rows=a.max_rows or MAX_ROWS, timeout=a.file_timeout or FILE_TIMEOUT,
-                  exts={e if e.startswith(".") else "." + e for e in a.ext.lower().split(",")} if a.ext else None)
-    except GpuFault as e:
-        print(f"GPU fault: {e}", flush=True)
-        sys.exit(GPU_FAULT_EXIT)
+    tot = _corpus_run(a, lambda: run(Path(a.out), Path(a.mirror or DEFAULT_MIRROR), pmcids, jobs=a.jobs, index_dir=a.index,
+              margin=a.margin_bits if a.margin_bits is not None else CORPUS_MARGIN, gpu=not a.cpu,
+              nice=a.nice, max_rows=a.max_rows or MAX_ROWS, timeout=a.file_timeout or FILE_TIMEOUT,
+              exts={e if e.startswith(".") else "." + e for e in a.ext.lower().split(",")} if a.ext else None))
     print(json.dumps(tot))
 
 
 def cmd_pmc_pdfs(a):
-    from .corpus.europepmc import GPU_FAULT_EXIT, GpuFault
     from .corpus import pmc_pdfs
-    if not a.cpu:
-        from .match.gpu import available
-        if not available():
-            sys.exit("the corpus run needs PyTorch with CUDA (or pass --cpu for fingerprint matching only)")
     ids = set(Path(a.pmcids).read_text().split()) if a.pmcids else None
-    try:
-        tot = pmc_pdfs.run(Path(a.out), fraction=a.fraction, pmcids=ids, jobs=a.jobs, index_dir=a.index,
-                           margin=a.margin_bits, gpu=not a.cpu, nice=a.nice, mirror=Path(a.mirror),
-                           unit_articles=a.unit_articles)
-    except GpuFault as e:
-        print(f"GPU fault: {e}", flush=True)
-        sys.exit(GPU_FAULT_EXIT)
+    tot = _corpus_run(a, lambda: pmc_pdfs.run(Path(a.out), fraction=a.fraction, pmcids=ids, jobs=a.jobs, index_dir=a.index,
+                       margin=a.margin_bits, gpu=not a.cpu, nice=a.nice, mirror=Path(a.mirror),
+                       unit_articles=a.unit_articles, metadata=a.metadata, fetch_threads=a.fetch_threads))
     print(json.dumps(tot))
 
 
 def cmd_fileset(a):
-    from .corpus.europepmc import GPU_FAULT_EXIT, GpuFault
     from .corpus.fileset import SET_MARGIN, run
     from .corpus.pmc_sheets import FILE_TIMEOUT
-    if not a.cpu:
-        from .match.gpu import available
-        if not available():
-            sys.exit("the corpus run needs PyTorch with CUDA (or pass --cpu for fingerprint matching only)")
-    try:
-        tot = run(Path(a.out), [Path(r) for r in a.roots], jobs=a.jobs, index_dir=a.index,
-                  margin=a.margin_bits if a.margin_bits is not None else SET_MARGIN, gpu=not a.cpu,
-                  nice=a.nice, timeout=a.file_timeout or FILE_TIMEOUT,
-                  exts={e if e.startswith(".") else "." + e for e in a.ext.lower().split(",")} if a.ext else None,
-                  min_bytes=a.min_bytes, max_bytes=a.max_bytes, cache_list=a.cache_list)
-    except GpuFault as e:
-        print(f"GPU fault: {e}", flush=True)
-        sys.exit(GPU_FAULT_EXIT)
+    tot = _corpus_run(a, lambda: run(Path(a.out), [Path(r) for r in a.roots], jobs=a.jobs, index_dir=a.index,
+              margin=a.margin_bits if a.margin_bits is not None else SET_MARGIN, gpu=not a.cpu,
+              nice=a.nice, timeout=a.file_timeout or FILE_TIMEOUT,
+              exts={e if e.startswith(".") else "." + e for e in a.ext.lower().split(",")} if a.ext else None,
+              min_bytes=a.min_bytes, max_bytes=a.max_bytes, cache_list=a.cache_list))
     print(json.dumps(tot))
 
 
@@ -289,7 +273,7 @@ def main(argv=None):
     s.add_argument("--nice", type=int, default=10, help="scheduling niceness for workers (0 = normal priority)")
     s.add_argument("--index", type=Path, default=None)
     s.add_argument("--deep", action="store_true", help="order-free, coarse, trend and paired matching against every indexed seed, not only the shortlist (slow on CPU; use with --gpu)")
-    s.add_argument("--gpu", action="store_true", help="propose order-free and coarse candidates on a CUDA GPU (PyTorch); "
+    s.add_argument("--gpu", action="store_true", help="propose order-free, coarse, trend and paired candidates on a CUDA GPU (PyTorch); "
                    "verification stays on the CPU. Each worker holds about 2 GB of GPU memory (every stream, for the trend pass), so use few --jobs")
     s.add_argument("--matchers", default="auto",
                    help="comma-separated passes to run: ordered, sorted, trend (trend plus noise), "
@@ -401,17 +385,22 @@ def main(argv=None):
     fs.add_argument("--max-bytes", type=int, default=None,
                     help="only files smaller than this (run big files with fewer --jobs: parse memory grows with size)")
     fs.set_defaults(fn=cmd_fileset)
+    from .corpus import pmc_pdfs
     pp = sub.add_parser("pmc-pdfs", help="phase 3a: stream PMC open-access PDFs, screen their vector plot "
                                           "markers, delete each PDF after its unit (GPU)")
     pp.add_argument("--out", required=True)
     pp.add_argument("--fraction", type=float, default=0.01, help="share of articles, chosen by PMCID hash (default 0.01)")
     pp.add_argument("--pmcids", default=None, help="file of PMCIDs to screen instead of a fraction")
     pp.add_argument("--jobs", type=int, default=4)
-    pp.add_argument("--unit-articles", type=int, default=25)
+    pp.add_argument("--unit-articles", type=int, default=pmc_pdfs.UNIT_ARTICLES)
     pp.add_argument("--nice", type=int, default=10)
     pp.add_argument("--index", type=Path, default=None)
-    pp.add_argument("--margin-bits", type=float, default=36.0)
-    pp.add_argument("--mirror", default="/media/dan/24tb/corpora/pmc_oa")
+    pp.add_argument("--margin-bits", type=float, default=pmc_pdfs.MARGIN)
+    pp.add_argument("--mirror", default=str(pmc_pdfs.MIRROR), help="PMC OA mirror: its bucket inventory gives the article list")
+    pp.add_argument("--metadata", choices=("auto", "bucket", "mirror"), default="auto",
+                    help="where each article's record (PDF link, MD5) is read: auto (default: the mirror's copy, "
+                         "the bucket while the mirror disk is slow), mirror (always the mirror first) or bucket")
+    pp.add_argument("--fetch-threads", type=int, default=pmc_pdfs.FETCH_THREADS, help="downloads at once per worker")
     pp.add_argument("--cpu", action="store_true")
     pp.set_defaults(fn=cmd_pmc_pdfs)
 

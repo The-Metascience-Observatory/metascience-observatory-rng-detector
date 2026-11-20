@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-STATA_LAUNCH_SEED = 123456789   # set at every Stata launch, all versions and generators
-SPSS_DEFAULT_SEED = 2_000_000   # SPSS SET SEED / SET MTINDEX installation default
-
 SPECIAL_SEEDS = [
     42, 123, 1234, 12345, 123456, 1234567, 54321, 4321, 321,
     1111, 2222, 3333, 4444, 5555, 6666, 7777, 8888, 9999, 99999,
@@ -15,8 +12,8 @@ SPECIAL_SEEDS = [
     2**31 - 1, 2**32 - 1,
     5489,   # MT19937's default seed: MATLAB rng(0)/rng('default')/fresh session, C++ std::mt19937{}
     123456789,   # Stata's launch seed (fresh session, no set seed), all its generators
-    2_000_000,   # SPSS's installation default for SET SEED and SET MTINDEX (SPSS itself is
-                 # not indexed; listed for users who carry the habit to R, Stata or Python)
+    2_000_000,   # SPSS's installation default for SET SEED and SET MTINDEX (generators/spss.py), and
+                 # a habit users carry to R, Stata or Python
 ]
 
 

@@ -15,41 +15,24 @@ from __future__ import annotations
 import numpy as np
 
 from .. import config
-from .fingerprint import buckets, invariants, observed_min_span, pack, tolerance_buckets
-from .lookup import MAX_TOLERANCE
+from .lookup import key_ranges
 
 PATHOLOGICAL = 5_000_000      # as StreamIndex.query: give up stage A for a sequence with more matches
 
 
-def prepare(values: np.ndarray, precision: float, min_support: int | None = None):
-    """(qlo, qhi, qw, min_support, n) key ranges of one sequence, or None if nothing to look up."""
-    values = np.asarray(values, dtype=np.float64)
-    if len(values) < 4:
-        return None
-    t1, t2, widx, span = invariants(values, observed_min_span(values))
-    if len(widx) == 0:
-        return None
-    tol = tolerance_buckets(precision, span, t1, t2)
-    keep = tol <= MAX_TOLERANCE
-    t1, t2, widx, tol = t1[keep], t2[keep], widx[keep], tol[keep]
-    if len(widx) == 0:
-        return None
+def prepare_fraction(values: np.ndarray, precision: float, min_support: int | None = None):
+    """((qlo, qhi, qw, min_support, n) or None if nothing to look up, usable fraction of 4-windows)."""
+    qlo, qhi, qw, usable = key_ranges(values, precision)
+    if qlo is None:
+        return None, usable
     if min_support is None:
         min_support = max(config.MIN_SUPPORT, len(values) // 100)
-    b1, b2 = buckets(t1), buckets(t2)
-    K = int(tol.max())
-    lo_keys, hi_keys, q_w = [], [], []
-    for i in range(-K, K + 1):
-        sel = tol >= abs(i)
-        if not sel.any():
-            continue
-        lo_keys.append(pack(b1[sel] + i, b2[sel] - tol[sel]))
-        hi_keys.append(pack(b1[sel] + i, b2[sel] + tol[sel]))
-        q_w.append(widx[sel])
-    if not lo_keys:                                   # no window has a usable tolerance
-        return None
-    return (np.concatenate(lo_keys), np.concatenate(hi_keys), np.concatenate(q_w).astype(np.int64),
-            int(min_support), len(values))
+    return (qlo, qhi, qw, int(min_support), len(values)), usable
+
+
+def prepare(values: np.ndarray, precision: float, min_support: int | None = None):
+    """(qlo, qhi, qw, min_support, n) key ranges of one sequence, or None if nothing to look up."""
+    return prepare_fraction(values, precision, min_support)[0]
 
 
 class GpuFingerprints:

@@ -21,8 +21,8 @@ MAX_PAGES = 60
 
 
 def _signature(d) -> tuple | None:
-    r = d["rect"]
-    w, h = r.width, r.height
+    x0, y0, x1, y1 = d["rect"]
+    w, h = max(0.0, x1 - x0), max(0.0, y1 - y0)
     if w < MIN_MARKER or h < MIN_MARKER or w > MAX_MARKER or h > MAX_MARKER:
         return None
     if not (0.5 <= w / h <= 2.0):
@@ -44,16 +44,16 @@ MIN_PANEL_FRACTION = 0.004   # clip rectangles smaller than this fraction of the
 
 
 def _panel_of(stack: dict, level: int, page_area: float):
-    """Innermost active clip rectangle that is large enough to be a plot panel."""
+    """Innermost active clip rectangle (x0, y0, x1, y1) that is large enough to be a plot panel."""
     best = None
     for k, r in stack.items():
-        if k < level and r.get_area() >= MIN_PANEL_FRACTION * page_area and r.get_area() < 0.95 * page_area:
+        area = max(0.0, r[2] - r[0]) * max(0.0, r[3] - r[1])
+        if k < level and MIN_PANEL_FRACTION * page_area <= area < 0.95 * page_area:
             if best is None or k > best[0]:
                 best = (k, r)
     if best is None:
         return None
-    r = best[1]
-    return (round(r.x0, 1), round(r.y0, 1), round(r.x1, 1), round(r.y1, 1))
+    return tuple(round(v, 1) for v in best[1])
 
 
 def families_on_page(page) -> list[Family]:
@@ -67,14 +67,16 @@ def families_on_page(page) -> list[Family]:
     groups: dict[tuple, Family] = {}
     stack: dict[int, object] = {}
     order = 0
-    for d in page.get_drawings(extended=True):
+    # get_cdrawings: the raw path dictionaries (rects and points as tuples). get_drawings wraps every
+    # point in a Point object, which was half of the parse time of a PDF (2026-11-19 profile).
+    for d in page.get_cdrawings(extended=True):
         lvl = d.get("level", 0)
         if d.get("type") == "clip":
             for k in [k for k in stack if k >= lvl]:
                 del stack[k]
             sc = d.get("scissor")
             if sc is not None:
-                stack[lvl] = fitz.Rect(sc)
+                stack[lvl] = tuple(sc)
             continue
         if d.get("type") == "group":
             continue
@@ -87,11 +89,11 @@ def families_on_page(page) -> list[Family]:
         shape, colour = sig
         panel = _panel_of(stack, lvl, page_area)
         key = (panel, shape)
-        r = d["rect"]
+        x0, y0, x1, y1 = d["rect"]
         fam = groups.get(key)
         if fam is None:
             fam = groups[key] = Family(shape, panel=panel)
-        fam.markers.append(Marker((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, order, colour))
+        fam.markers.append(Marker((x0 + x1) / 2, (y0 + y1) / 2, order, colour))
     fams = [f for f in groups.values() if len(f.markers) >= config.MIN_POINTS]
     # drop legend-like families: nearly all markers at identical positions
     out = []
@@ -127,7 +129,11 @@ def _image_array(doc, page, info) -> np.ndarray | None:
 def extract(path: str | Path, include_images: bool = True, max_pages: int = MAX_PAGES,
             include_tables: bool = True) -> list[Sequence]:
     path = str(path)
-    doc = fitz.open(path)
+    with fitz.open(path) as doc:
+        return _extract(doc, path, include_images, max_pages, include_tables)
+
+
+def _extract(doc, path: str, include_images: bool, max_pages: int, include_tables: bool) -> list[Sequence]:
     out: list[Sequence] = []
     if include_tables:                        # text tables, which carry no drawn markers
         from .fulltext_tables import extract_pdf_tables
@@ -165,7 +171,11 @@ def extract(path: str | Path, include_images: bool = True, max_pages: int = MAX_
 
 def inventory(path: str | Path, max_pages: int = MAX_PAGES) -> dict:
     """What kinds of graphics a PDF contains, for triage and coverage statistics."""
-    doc = fitz.open(str(path))
+    with fitz.open(str(path)) as doc:
+        return _inventory(doc, max_pages)
+
+
+def _inventory(doc, max_pages: int) -> dict:
     inv = {"pages": len(doc), "pages_with_text": 0, "images_total": 0, "images_small": 0,
            "images_page_scan": 0, "images_figure": 0, "pages_with_figure_images": 0}
     for pno in range(min(len(doc), max_pages)):

@@ -170,27 +170,6 @@ def pdf_numeric_columns(page, path: str, min_points: int = 8) -> list[Sequence]:
     return out
 
 
-def pdf_table_grids(page) -> list[Grid]:
-    """Text tables on one PDF page (PyMuPDF `find_tables`)."""
-    try:
-        found = page.find_tables()
-    except Exception:  # noqa: BLE001 -- table detection must never sink the page
-        return []
-    out = []
-    for k, t in enumerate(getattr(found, "tables", []) or [], 1):
-        try:
-            rows = t.extract()
-        except Exception:  # noqa: BLE001
-            continue
-        cells = [[fix_text(" ".join(str(c).split())) if c is not None else "" for c in r] for r in rows]
-        if not cells or len(cells) < 2:
-            continue
-        width = max(len(r) for r in cells)
-        cells = [r + [""] * (width - len(r)) for r in cells]
-        out.append(Grid(cells, 0, f"page {page.number + 1} table {k}", f"p{page.number + 1}t{k}", ""))
-    return out
-
-
 def extract_pdf_tables(doc, path: str, max_pages: int = MAX_PDF_PAGES) -> list[Sequence]:
     out: list[Sequence] = []
     for pno in range(min(len(doc), max_pages)):

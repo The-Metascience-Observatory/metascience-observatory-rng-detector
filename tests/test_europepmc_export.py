@@ -277,7 +277,6 @@ def test_dry_run_writes_nothing(epmc, tmp_path):
 
 
 def test_paper_folder_xml_is_written_repaired(tmp_path):
-    from test_europepmc import _article, _table
     garbled = lambda s: s.encode("utf-8").decode("latin-1")
     xml = _article("PMC9", _table(["id", f"TSS ({garbled('°')}Brix)"],
                                   [[i, f"13.{i}{garbled('±')}0.12"] for i in range(10)]))

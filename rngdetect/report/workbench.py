@@ -18,14 +18,15 @@ Rules this follows (the toolkit's findings-v2 contract and LESSONS):
   date.
 
 Two kinds of run are exported:
-- a per-file screening run (`rngdetect screen` / `batch`: one JSON per PDF or spreadsheet
+- a per-file screening run (`rngdetect screen`: one JSON per PDF or spreadsheet
   inside an existing project's paper folders), rows anchored by `page_bbox`;
 - a Europe PMC table run (`rngdetect europepmc`, `--europepmc`): the articles with hits have
   no paper folder yet, so each one is created from its shard (`<slug>/<slug>.xml`, the
   toolkit's `metadata.json`, a provenance sidecar) and its rows are anchored by `table_cell`
   in the toolkit's own addressing, each cell verified by value against the toolkit's table
   parser before it is written (`computed.table_grid.unplaced` counts the ones that were not).
-  The HTML table reviewer's verdict CSV (`--verdicts`) becomes run-scoped reviews.
+  The HTML table reviewer's verdict CSV (`--verdicts`) becomes run-scoped reviews. Spreadsheet,
+  file-set and PDF runs (`--pmc-sheets`, `--file-runs`, `--pmc-pdfs`) add their hits to the same papers.
 
 Needs the toolkit importable (`forensic_metascience_ai_toolkit` >= 1.101.0):
     PYTHONPATH=<toolkit>/src:<this checkout> <toolkit python> -m rngdetect.cli \

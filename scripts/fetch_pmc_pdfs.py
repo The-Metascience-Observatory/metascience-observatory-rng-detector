@@ -28,21 +28,8 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-BUCKET = "https://pmc-oa-opendata.s3.amazonaws.com"
-UA = "metascience-observatory-rngdetect/0.1 (PMC OA PDF fetch)"
-
-
-def _get(url: str, timeout: float = 60.0) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read()
-
-
-def _s3_to_https(s3: str) -> tuple[str, str | None]:
-    """`s3://pmc-oa-opendata/K?md5=H` -> (https URL, H)."""
-    path, _, query = s3.removeprefix("s3://pmc-oa-opendata/").partition("?")
-    md5 = query.removeprefix("md5=") if query.startswith("md5=") else None
-    return f"{BUCKET}/{path}", md5
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))        # the rngdetect checkout
+from rngdetect.corpus.pmc_pdfs import _bucket, _get_retry as _get, _s3_to_https  # noqa: E402  one bucket client
 
 
 def fetch_one(folder: Path, dry_run: bool) -> str:
@@ -59,7 +46,7 @@ def fetch_one(folder: Path, dry_run: bool) -> str:
     if "." not in pmcid:
         pmcid += ".1"
     try:
-        meta = json.loads(_get(f"{BUCKET}/{pmcid}/{pmcid}.json"))
+        meta = json.loads(_get(f"{_bucket()}/metadata/{pmcid}.json", 60))
     except urllib.error.HTTPError as e:
         return f"not_in_oa_set ({e.code})"
     if not meta.get("pdf_url"):
@@ -67,7 +54,7 @@ def fetch_one(folder: Path, dry_run: bool) -> str:
     url, md5 = _s3_to_https(meta["pdf_url"])
     if dry_run:
         return f"would_fetch {url}"
-    data = _get(url, timeout=180)
+    data = _get(url, 180)
     got = hashlib.md5(data).hexdigest()
     if md5 and got != md5:
         return f"md5_mismatch ({got} != {md5})"

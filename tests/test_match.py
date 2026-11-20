@@ -1,6 +1,5 @@
 import numpy as np
 
-from rngdetect.generators import SPEC_BY_NAME, generate
 from rngdetect.index.lookup import StreamIndex
 from rngdetect.match.ordered import match_ordered, scan_streams
 from rngdetect.match.sorted_match import match_sorted

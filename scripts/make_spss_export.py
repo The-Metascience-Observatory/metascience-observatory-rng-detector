@@ -1,10 +1,10 @@
 """Write scripts/spss_export_streams.sps: plain SPSS syntax that saves SPSS's random streams.
 
-rngdetect has no SPSS generator: IBM does not document either of SPSS's generators (MC, the
+SPSS's generators are not reimplemented: IBM does not document either of SPSS's generators (MC, the
 "SPSS 12 compatible" default, and MT, the Mersenne Twister) exactly enough to reimplement, and
 there is no SPSS on the screening machine. Someone with IBM SPSS Statistics runs the syntax once;
-the saved streams are then indexed as they are (like the MATLAB randn and Stata rnormal exports)
-and used to reimplement the generators for the full seed list.
+the saved streams are then indexed as they are (`rngdetect/generators/spss.py`, like the MATLAB randn
+and Stata rnormal exports), for the exported seeds only.
 
 The syntax is generated block by block, with no macros and no constructed file names, so that it
 runs the same in every SPSS version from 13 on.

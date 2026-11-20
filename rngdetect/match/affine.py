@@ -1,4 +1,4 @@
-"""Least-squares affine fit obs ~ a + b * stream, and the acceptance rule."""
+"""Least-squares affine fit obs ~ a + b * stream, and the residual tolerance."""
 
 from __future__ import annotations
 
@@ -45,11 +45,6 @@ def fit_affine(obs: np.ndarray, s: np.ndarray) -> Fit:
 
 def tolerance(precision: float, value_range: float, rel: float = REL_RESID_MAX) -> float:
     return max(PRECISION_MULT * precision, rel * value_range)
-
-
-def accept(fit: Fit, precision: float, value_range: float, rel: float = REL_RESID_MAX,
-           z_min: float = Z_MIN) -> bool:
-    return fit.n >= 3 and fit.fisher_z >= z_min and fit.max_abs_resid <= tolerance(precision, value_range, rel)
 
 
 def sliding_fit_max_resid(obs: np.ndarray, s: np.ndarray, w: int) -> np.ndarray:

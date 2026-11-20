@@ -3,8 +3,8 @@
 A result that cannot say what produced it cannot be checked by a second reader,
 and a file date is not a run date (it moves whenever a folder syncs). Every
 screening result therefore carries `analysed_at` taken when the file was
-screened, the package version, a hash of the package source (this checkout is
-not a git repository, so there is no commit to cite), and a fingerprint of the
+screened, the package version, a hash of the package source (it covers
+uncommitted edits, which a commit id would not), and a fingerprint of the
 stream index the matches were searched against.
 """
 

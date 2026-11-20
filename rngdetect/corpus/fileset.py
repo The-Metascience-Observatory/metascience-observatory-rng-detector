@@ -28,7 +28,7 @@ from pathlib import Path
 
 from .. import config
 from ..sources import registry
-from .europepmc import _W, max_excess_bits, run_units
+from .europepmc import _W, prepare_sequence, run_units
 from .pmc_sheets import FILE_TIMEOUT, SEQ_MAX_VALUES, UNIT_SEQS_MAX, UNIT_VALUES_MAX, extract_isolated
 
 SET_MARGIN = 30.0            # 10 + log2(1e6 sequences): the default for a set of a few thousand files
@@ -97,11 +97,6 @@ def _listed_with_sizes(out_dir: Path, roots: list[Path], exts: set[str] | None) 
 def parse_file(task: tuple) -> dict:
     """Sequences of one file worth matching, with their GPU query preparations (a CPU worker)."""
     name, paper, path, max_rows, timeout = task
-    from ..index.gpu_lookup import prepare as fp_prepare
-    from ..index.lookup import StreamIndex
-    from ..match import evidence
-    from ..match.gpu_fused import FusedCorrelation
-    from ..match.ordered import COARSE_FRACTION, clip_mask
     index = _W["index"]
     t0 = time.time()
     f = Path(path)
@@ -140,19 +135,18 @@ def parse_file(task: tuple) -> dict:
                 if n_values + len(s.values) > UNIT_VALUES_MAX:
                     st["values_skipped_budget"] = st.get("values_skipped_budget", 0) + len(s.values)
                     continue
-                if max_excess_bits(s.values, s.precision, index.n_streams, index.raw_length) < evidence.MARGIN_BITS:
+                prep = prepare_sequence(s.values, s.precision, index)
+                if prep is None:
                     continue
                 st["eligible"] += 1
-                coarse = StreamIndex.usable_fraction(s.values, s.precision) < COARSE_FRACTION
-                st["coarse"] += coarse
+                st["coarse"] += prep[2]
                 prov = s.provenance.to_dict()
                 ex = dict(prov.get("extra") or {})
                 ex.update({"pmcid": paper, "paper": paper, "file": str(f), "role_hint": s.role_hint,
                            "sheet": (prov.get("locator") or "").removeprefix("sheet ") or None})
                 prov["extra"] = ex
                 n_values += len(s.values)
-                seqs.append((0, s.values, s.precision, prov, fp_prepare(s.values, s.precision),
-                             FusedCorrelation.prepare(s.values, s.precision, clip_mask) if coarse else None))
+                seqs.append((0, s.values, s.precision, prov, prep[0], prep[1]))
     except Exception as e:  # noqa: BLE001
         st["error"] = f"{type(e).__name__}: {e}"
         st["traceback"] = traceback.format_exc()

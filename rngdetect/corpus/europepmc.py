@@ -123,6 +123,22 @@ def max_excess_bits(values: np.ndarray, precision: float, n_streams: int, L: int
     return ordered_bits(values, tol, len(values)) - search_bits(n_streams, L, 1)
 
 
+def prepare_sequence(values: np.ndarray, precision: float, index):
+    """The GPU query preparations of one sequence, for the three parse stages: (fingerprint key ranges,
+    correlation-scan prefix or None, coarse). None when even a perfect match of every point could not
+    reach the evidence bar, so the sequence is not worth matching. Coarse (fewer than half the 4-windows
+    can be fingerprinted, the rule of `match_ordered`) sequences get the correlation scan."""
+    from ..index.gpu_lookup import prepare_fraction
+    from ..match import evidence
+    from ..match.gpu_fused import FusedCorrelation
+    from ..match.ordered import COARSE_FRACTION, clip_mask
+    if max_excess_bits(values, precision, index.n_streams, index.raw_length) < evidence.MARGIN_BITS:
+        return None
+    fp, usable = prepare_fraction(values, precision)
+    coarse = usable < COARSE_FRACTION
+    return fp, FusedCorrelation.prepare(values, precision, clip_mask) if coarse else None, coarse
+
+
 def _init(index_dir: str | None, margin: float, nice: int) -> None:
     for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ.setdefault(var, "1")
@@ -157,11 +173,6 @@ def _shard_name(path) -> str:
 def parse_shard(task: tuple) -> dict:
     """Sequences of one shard worth matching, with their GPU query preparations."""
     path, out_dir, max_articles = task
-    from ..index.gpu_lookup import prepare as fp_prepare
-    from ..index.lookup import StreamIndex
-    from ..match import evidence
-    from ..match.gpu_fused import FusedCorrelation
-    from ..match.ordered import COARSE_FRACTION, clip_mask
     from ..sources.jats_tables import extract_article
     index = _W["index"]
     shard = _shard_name(path)
@@ -186,14 +197,13 @@ def parse_shard(task: tuple) -> dict:
                 st["sequences"] += 1
                 b = str(min(len(s) // 10 * 10, 100))
                 st["len_hist"][b] = st["len_hist"].get(b, 0) + 1
-                if max_excess_bits(s.values, s.precision, index.n_streams, index.raw_length) < evidence.MARGIN_BITS:
+                prep = prepare_sequence(s.values, s.precision, index)
+                if prep is None:
                     continue
                 st["eligible"] += 1
                 st["eligible_len_hist"][b] = st["eligible_len_hist"].get(b, 0) + 1
-                coarse = StreamIndex.usable_fraction(s.values, s.precision) < COARSE_FRACTION
-                st["coarse"] += coarse
-                seqs.append((k, s.values, s.precision, s.provenance.to_dict(), fp_prepare(s.values, s.precision),
-                             FusedCorrelation.prepare(s.values, s.precision, clip_mask) if coarse else None))
+                st["coarse"] += prep[2]
+                seqs.append((k, s.values, s.precision, s.provenance.to_dict(), prep[0], prep[1]))
         mdir = Path(out_dir) / "manifest"
         mdir.mkdir(parents=True, exist_ok=True)
         with open(mdir / f"{shard}.jsonl.tmp", "w") as f:
@@ -305,8 +315,9 @@ def run(out_dir: Path, corpus: Path = DEFAULT_CORPUS, shards: list[str] | None =
                      jobs=jobs, index_dir=index_dir, margin=margin, gpu=gpu, nice=nice, log=log)
 
 
-MIN_FREE_GB = 12.0     # below this much available memory, no new units are queued
-ABORT_FREE_GB = 8.0    # below this the run stops (earlyoom acts at ~6.4 GB on this machine); a rerun resumes
+MIN_FREE_GB = 12.0     # below this much available memory, no new units are queued while any are in flight
+WAIT_FREE_GB = 8.0     # below this nothing is queued at all: the run waits for memory (earlyoom acts at ~6.4 GB)
+MEM_WAIT_S = 15        # seconds between looks while waiting
 
 
 def mem_available_gb() -> float:
@@ -377,15 +388,20 @@ def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: s
 
         def top_up():
             """Keep up to jobs + 2 units in flight (a bounded look-ahead keeps parsed sequences in memory
-            small). Memory guard: with less than MIN_FREE_GB available nothing new is queued, so the
-            units in flight finish and free theirs; below ABORT_FREE_GB the run stops cleanly (finished
-            units are kept and a rerun resumes) instead of pushing the machine into swap or the OOM killer."""
+            small). Memory guard: with less than MIN_FREE_GB available nothing new is queued while units
+            are in flight, so they finish and free theirs. Below WAIT_FREE_GB nothing is queued at all:
+            once the run holds no unit it waits here for memory to come back. (Until 2026-11-19 it exited
+            instead; other jobs' memory use made the PDF run exit and restart 27 times in a day, each
+            costing its in-flight units and a 2-minute pause.) scripts/mem_watchdog.sh is the hard stop."""
             while len(parsing) + len(verifying) < jobs + 2 and not gpu_dead:
                 avail = mem_available_gb()
-                if avail < ABORT_FREE_GB:
-                    raise MemoryError(f"only {avail:.1f} GB of memory available; stopping (rerun to resume)")
                 if avail < MIN_FREE_GB and (parsing or verifying):
                     return
+                if avail < WAIT_FREE_GB:
+                    log(f"only {avail:.1f} GB of memory available: waiting until {WAIT_FREE_GB:.0f} GB is free")
+                    while mem_available_gb() < WAIT_FREE_GB:
+                        time.sleep(MEM_WAIT_S)
+                    log("memory is back: continuing")
                 p = next(it, None)
                 if p is None:
                     return
@@ -413,7 +429,14 @@ def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: s
                 else:
                     try:
                         if gpu:
+                            n_drop, n_cut = getattr(fused, "dropped", 0), getattr(fused, "overflowed", 0)
                             fp_c, corr_c = gpu_candidates(res["seqs"], fp, fused)
+                            # coarse sequences that got no correlation scan (too many windows above their
+                            # threshold: degenerate values), and scans cut at the candidate buffer
+                            if getattr(fused, "dropped", 0) > n_drop:
+                                st["coarse_dropped"] = fused.dropped - n_drop
+                            if getattr(fused, "overflowed", 0) > n_cut:
+                                st["coarse_scans_cut"] = fused.overflowed - n_cut
                         else:
                             fp_c = [[(c.support, c.stream_id, c.offset) for c in index.query(q[1], q[2])]
                                     for q in res["seqs"]]
