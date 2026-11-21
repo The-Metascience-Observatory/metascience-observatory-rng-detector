@@ -227,6 +227,20 @@ def _page_bbox_anchor(hit: dict, file: Path) -> tuple[dict | None, str | None]:
     return None, f"no page anchor for source kind {kind!r}"
 
 
+def _figure_anchors(blocks: list[dict], file: Path) -> tuple[list[dict], str | None]:
+    """(anchors, anchor_problem) of a figure or PDF-table finding: the best block's anchor, and for
+    a PDF table, which often has several matched columns, a box for each other block too. The
+    first anchor is the one the finding id hashes (by page only, never the box)."""
+    anchor, problem = _page_bbox_anchor(blocks[0], file)
+    anchors = [anchor] if anchor else []
+    if blocks[0].get("source_kind") == "pdf_table" and anchor and anchor.get("bbox"):
+        for b in blocks[1:]:
+            a, _ = _page_bbox_anchor(b, file)
+            if a and a.get("bbox") and a not in anchors:
+                anchors.append(a)
+    return anchors, problem
+
+
 def _group_key(hit: dict) -> tuple:
     """(file, place, generator family, seed). A table hit's place is its table id: two tables
     can share a label, and one table's column and row hits belong to one finding."""
@@ -479,7 +493,7 @@ def _figure_row(hits: list[dict], file: Path, version: str, code_sha: str) -> di
             f"close is expected about 10^{best['log10_chance']:.0f} times across the whole search). "
             "An innocent explanation exists when the figure shows simulated or illustrative "
             "data: check whether the paper says so before reading it as measured data.")
-    anchor, problem = _page_bbox_anchor(best, file)
+    anchors, problem = _figure_anchors(blocks, file)
     blocks_listed = [{k: b.get(k) for k in ("tier", "kind", "generator", "seed", "offset", "n",
                                             "obs_start", "obs_end", "axis", "family", "scope",
                                             "role_hint", "rel_resid", "excess_bits", "log10_chance",
@@ -510,7 +524,7 @@ def _figure_row(hits: list[dict], file: Path, version: str, code_sha: str) -> di
                      "blocks": blocks_listed,
                      "n_blocks_not_listed": max(0, len(blocks) - MAX_BLOCKS_LISTED),
                      "replay": replay_script(blocks)},
-        "anchors": [anchor] if anchor else [],
+        "anchors": anchors,
         "notes": (f"Reproduce with: rngdetect screen '{file.name}' (rngdetect {version}, "
                   f"code {code_sha}). `computed.replay` outlines the generating "
                   "calls (the replay kit regenerates the values exactly); `computed.blocks` lists every "

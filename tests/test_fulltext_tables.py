@@ -143,3 +143,33 @@ def test_pdf_table_hit_falls_back_to_its_page(tmp_path):
     anchor, problem = _page_bbox_anchor(hit, p)
     assert anchor == {"kind": "page_bbox", "file": "t.pdf", "page": 1}
     assert problem == "the page is known but not the extent of the matched values"
+
+
+def test_pdf_table_finding_boxes_every_matched_column(tmp_path):
+    """One finding (page, generator, seed) can cover several matched columns: each gets a box."""
+    import fitz
+    from rngdetect.report.workbench import _figure_row
+    vals = _seeded(14, 5489)
+    doc = fitz.open()
+    page = doc.new_page()
+    for i, v in enumerate(vals):
+        y = 90 + 12 * i
+        for right, scale in ((200, 1.0), (320, 2.0)):
+            s = f"{v * scale:.2f}"
+            page.insert_text((right - fitz.get_text_length(s, fontsize=9), y), s, fontsize=9)
+    p = tmp_path / "t.pdf"
+    doc.save(p)
+    cols = sorted((s for s in registry.extract(p) if s.provenance.source_kind == "pdf_table" and len(s) == 14),
+                  key=lambda s: s.provenance.bbox[0])
+    cols = [c for i, c in enumerate(cols) if i == 0 or c.provenance.family.split()[1] != cols[i - 1].provenance.family.split()[1]]
+    assert len({c.provenance.family for c in cols}) >= 2
+    base = {"source_kind": "pdf_table", "locator": "page 1", "kind": "ordered", "tier": 1, "generator": "numpy_legacy:uniform",
+            "seed": 5489, "axis": "column", "scope": "family", "role_hint": "data", "obs_start": 0, "obs_end": 14, "n": 14,
+            "a": 10.0, "b": 40.0, "r": 1.0, "fisher_z": 20.0, "rel_resid": 1e-4, "excess_bits": 40.0, "log10_chance": -12.0,
+            "snippet": "np.random.seed(5489)", "loc": None, "scale": None, "bbox": None, "file": str(p)}
+    hits = [dict(base, family=c.provenance.family, offset=k * 14, observed=[float(v) for v in c.values],
+                 generated=[float(v) for v in c.values], max_abs_resid=0.0, n_clipped=0, extra={}, context={})
+            for k, c in enumerate(cols[:2])]
+    row = _figure_row(hits, p, "0", "x")
+    assert len(row["anchors"]) == 2 and all(a.get("bbox") and a["page"] == 1 for a in row["anchors"])
+    assert row["anchors"][0]["bbox"][0] < row["anchors"][1]["bbox"][0]
