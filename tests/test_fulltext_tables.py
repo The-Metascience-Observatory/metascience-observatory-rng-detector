@@ -89,3 +89,57 @@ def test_each_table_is_read_once_whatever_the_heap_looks_like():
         grids = grids_from_tree(root)
         counts.add((len(grids), len({g.table_id for g in grids if g.table_id[1:].isdigit()})))
     assert counts == {(61, 30)}                          # 30 wrapped + 30 bare + the outer nested table
+
+
+def _ruleless_table_pdf(tmp_path, vals):
+    import fitz
+    doc = fitz.open()
+    page = doc.new_page()
+    for i, v in enumerate(vals):
+        y = 90 + 12 * i
+        page.insert_text((72, y), f"{i + 1}", fontsize=9)
+        s = f"{v:.2f}"
+        page.insert_text((240 - fitz.get_text_length(s, fontsize=9), y), s, fontsize=9)
+    p = tmp_path / "t.pdf"
+    doc.save(p)
+    return p
+
+
+def test_pdf_table_column_records_its_word_boxes(tmp_path):
+    """Each value's word box, and the column's extent, so a match can be marked on the page."""
+    vals = _seeded(14, 5489)
+    p = _ruleless_table_pdf(tmp_path, vals)
+    col = next(s for s in registry.extract(p) if s.provenance.source_kind == "pdf_table" and len(s) == 14)
+    boxes = col.provenance.extra["boxes"]
+    assert len(boxes) == 14 and all(b[0] < b[2] <= 240.5 and b[1] < b[3] for b in boxes)
+    assert [b[1] for b in boxes] == sorted(b[1] for b in boxes)          # top to bottom, like the values
+    x0, y0, x1, y1 = col.provenance.bbox
+    assert (x0, y0) == (min(b[0] for b in boxes), boxes[0][1]) and (x1, y1) == (max(b[2] for b in boxes), boxes[-1][3])
+
+
+def test_pdf_table_hit_is_anchored_to_its_matched_cells(tmp_path):
+    """A corpus hit keeps only the column's label; the exporter reads the column again from the PDF
+    and boxes the matched values (obs_start:obs_end), not the whole column."""
+    from rngdetect.report.workbench import _page_bbox_anchor
+    vals = _seeded(14, 5489)
+    p = _ruleless_table_pdf(tmp_path, vals)
+    col = next(s for s in registry.extract(p) if s.provenance.source_kind == "pdf_table" and len(s) == 14)
+    boxes = col.provenance.extra["boxes"]
+    hit = {"source_kind": "pdf_table", "locator": "page 1", "family": col.provenance.family, "kind": "ordered",
+           "obs_start": 3, "obs_end": 11, "observed": [float(v) for v in col.values[3:11]], "bbox": None}
+    anchor, problem = _page_bbox_anchor(hit, p)
+    assert problem is None and anchor["page"] == 1
+    x0, y0, x1, y1 = anchor["bbox"]
+    assert abs(y0 - (boxes[3][1] - 3)) < 0.01 and abs(y1 - (boxes[10][3] + 3)) < 0.01   # 3 pt padding
+    assert x0 < boxes[3][0] and x1 > boxes[3][2]
+
+
+def test_pdf_table_hit_falls_back_to_its_page(tmp_path):
+    """Values that cannot be found again (a different PDF, a changed extractor) still jump to the page."""
+    from rngdetect.report.workbench import _page_bbox_anchor
+    p = _ruleless_table_pdf(tmp_path, _seeded(14, 5489))
+    hit = {"source_kind": "pdf_table", "locator": "page 1", "family": "p1 col@x999 y1", "kind": "ordered",
+           "obs_start": 0, "obs_end": 8, "observed": [1.0] * 8, "bbox": None}
+    anchor, problem = _page_bbox_anchor(hit, p)
+    assert anchor == {"kind": "page_bbox", "file": "t.pdf", "page": 1}
+    assert problem == "the page is known but not the extent of the matched values"

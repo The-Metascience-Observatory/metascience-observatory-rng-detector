@@ -129,7 +129,8 @@ def pdf_numeric_columns(page, path: str, min_points: int = 8) -> list[Sequence]:
         v, d, _, _ = parse_cell(t.strip("()[]*†‡abc"))
         if np.isnan(v):
             continue
-        pts.append((0.5 * (w[0] + w[2]), w[2], 0.5 * (w[1] + w[3]), v, d, t))
+        pts.append((0.5 * (w[0] + w[2]), w[2], 0.5 * (w[1] + w[3]), v, d, t,
+                    (round(w[0], 2), round(w[1], 2), round(w[2], 2), round(w[3], 2))))
     if len(pts) < min_points:
         return []
     P = np.array([(p[0], p[1], p[2]) for p in pts])
@@ -161,11 +162,15 @@ def pdf_numeric_columns(page, path: str, min_points: int = 8) -> list[Sequence]:
                 seen.add(sig)
                 x = float(np.median(P[run, 0]))
                 y0 = float(P[run, 2].min())
+                # each value's word box (PDF points), so a match can be marked cell by cell
+                boxes = [pts[i][6] for i in run]
                 extra = {"page": pno, "x": round(x, 1), "y0": round(y0, 1), "aligned_by": label,
-                         "tokens": [pts[i][5] for i in run][:60]}
+                         "tokens": [pts[i][5] for i in run][:60], "boxes": boxes}
                 sq = _seq([pts[i][3] for i in run], [pts[i][4] for i in run], "column", path,
                           f"page {pno}", f"p{pno} col@x{x:.0f} y{y0:.0f}", extra)
                 if sq is not None:
+                    sq.provenance.bbox = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                                          max(b[2] for b in boxes), max(b[3] for b in boxes))
                     out.append(sq)
     return out
 

@@ -150,6 +150,38 @@ def _where(hit: dict, file: Path) -> str:
     return file.name
 
 
+def _pdf_table_cells_bbox(hit: dict, file: Path, page: int) -> list[float] | None:
+    """Extent (PDF points) of the matched values of a PDF table column. Corpus hits keep no word
+    positions, only the column's label (`p6 col@x347 y111`), so the column is read again from
+    the saved PDF with the same extractor and the label picks it; the matched values are its
+    `obs_start:obs_end` (or `member_indices`). None when the label is not found again or the
+    re-read values differ from the hit's."""
+    try:
+        import fitz
+        from ..sources.fulltext_tables import pdf_numeric_columns
+        doc = fitz.open(str(file))
+        if not 1 <= page <= len(doc):
+            return None
+        seqs = pdf_numeric_columns(doc[page - 1], str(file))
+    except Exception:  # noqa: BLE001 -- no box is not an error: the anchor falls back to the page
+        return None
+    for sq in seqs:
+        if sq.provenance.family != hit.get("family"):
+            continue
+        boxes = sq.provenance.extra.get("boxes") or []
+        idx = hit.get("member_indices") or list(range(int(hit.get("obs_start") or 0),
+                                                      int(hit.get("obs_end") or len(boxes))))
+        if not idx or max(idx) >= len(boxes) or len(boxes) != len(sq.values):
+            return None
+        obs = hit.get("observed") or []
+        if hit.get("kind") == "ordered" and obs and len(obs) == len(idx) and not all(
+                abs(float(sq.values[i]) - float(o)) <= 1e-9 + 1e-9 * abs(float(o)) for i, o in zip(idx, obs)):
+            return None
+        sel = [boxes[i] for i in idx]
+        return [min(b[0] for b in sel), min(b[1] for b in sel), max(b[2] for b in sel), max(b[3] for b in sel)]
+    return None
+
+
 def _page_bbox_anchor(hit: dict, file: Path) -> tuple[dict | None, str | None]:
     """(anchor, anchor_problem). Vector hits carry a bbox in PDF points; raster
     hits carry pixel coordinates mapped through the image's placement."""
@@ -162,10 +194,16 @@ def _page_bbox_anchor(hit: dict, file: Path) -> tuple[dict | None, str | None]:
     if kind == "tabular":
         return None, ("spreadsheet value positions: the extractor keeps the column but "
                       "not the row numbers of the matched values")
-    if page is None or not bbox:
+    if page is None:
         return None, "no page or extent was recorded for this match"
+    if kind == "pdf_table" and file.suffix.lower() == ".pdf":
+        bbox = _pdf_table_cells_bbox(hit, file, page) or bbox
+    if not bbox:
+        # The page is known: jump there, with no box drawn.
+        return {"kind": "page_bbox", "file": file.name, "page": page}, \
+            "the page is known but not the extent of the matched values"
     pad = 3.0
-    if kind == "pdf_vector":
+    if kind in ("pdf_vector", "pdf_table"):
         x0, y0, x1, y1 = bbox
         return {"kind": "page_bbox", "file": file.name, "page": page,
                 "bbox": [round(x0 - pad, 2), round(y0 - pad, 2), round(x1 + pad, 2), round(y1 + pad, 2)]}, None
