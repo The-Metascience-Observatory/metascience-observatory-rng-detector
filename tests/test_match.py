@@ -130,3 +130,13 @@ def test_short_coarse_matches_are_rejected(small_index_dir):
     for _ in range(3):
         col = np.round(rng.uniform(0, 1, 200), 3)
         assert match_ordered(seq(col, precision=5e-4), ix) == []
+
+
+
+def test_scan_streams_stops_at_deadline(small_index_dir):
+    import time
+    ix = StreamIndex(small_index_dir)
+    s = seq(20 + 2.5 * pubpeer_fig5_program()[("map", "BrainGNN")], precision=1e-6)
+    ids = ix.stream_ids_for_seeds([42])
+    assert scan_streams(s, ix, ids, deadline=time.time() - 1) == []          # past: nothing scanned
+    assert scan_streams(s, ix, ids, deadline=time.time() + 600)              # ample: same as no deadline

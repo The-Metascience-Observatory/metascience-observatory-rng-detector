@@ -236,6 +236,7 @@ def gpu_candidates(seqs: list[tuple], fp, fused) -> tuple[list, list]:
 
 # ------------------------------------------------------------------ stage 3 (CPU worker)
 OTHER_COLUMNS_MAX = 300   # per matched article: columns given the full scan of the matched seed's streams
+OTHER_COLUMNS_SECONDS = 300   # per unit: time for those full scans; columns left over are counted
 
 
 def verify_shard(task: tuple) -> dict:
@@ -280,7 +281,8 @@ def verify_shard(task: tuple) -> dict:
     # an article with tens of thousands of spreadsheet columns took hours and >15 GB in one worker. So
     # only columns from a file that holds a match are scanned, at most OTHER_COLUMNS_MAX per article;
     # the rest are counted, not dropped silently.
-    n_other_skipped = 0
+    n_other_skipped = n_other_timed_out = 0
+    deadline = time.time() + OTHER_COLUMNS_SECONDS
     for art, seeds in seeds_by_article.items():
         ids = index.stream_ids_for_seeds(seeds)
         files = {s.provenance.file for i, s in by_article[art] if i in matched}
@@ -288,14 +290,20 @@ def verify_shard(task: tuple) -> dict:
         same = [(i, s) for i, s in rest if s.provenance.file in files]
         n_other_skipped += len(rest) - min(len(same), OTHER_COLUMNS_MAX)
         for i, s in same[:OTHER_COLUMNS_MAX]:
-            for b in scan_streams(s, index, ids):
+            if time.time() > deadline:
+                n_other_timed_out += 1
+                continue
+            for b in scan_streams(s, index, ids, deadline=deadline):
                 hits.append(_hit_record(hit_from_block(s, b, index), s, shard))
                 matched.add(i)
+            if time.time() > deadline:          # this column's scan was cut short
+                n_other_timed_out += 1
     from ..match.jitter import settle_jitter_blocks
     settle_jitter_blocks(hits)          # a block judged plot jitter whose other axis matched too is data
     return {"shard": shard, "hits": hits, "verify_seconds": round(time.time() - t0, 2), "verify_errors": n_err,
             "fp_candidates": int(sum(len(c) for c in fp_c)), "corr_candidates": int(sum(len(c) for c in corr_c)),
-            "other_columns_skipped": n_other_skipped, "verify_error_first": first_err}
+            "other_columns_skipped": n_other_skipped, "other_columns_timed_out": n_other_timed_out,
+            "verify_error_first": first_err}
 
 
 def list_shards(corpus: Path, only: list[str] | None = None) -> list[Path]:
@@ -460,7 +468,7 @@ def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: s
                 v = r.get()
                 hits = v["hits"]
                 st.update({k: v[k] for k in ("verify_seconds", "verify_errors", "fp_candidates", "corr_candidates",
-                                             "other_columns_skipped")})
+                                             "other_columns_skipped", "other_columns_timed_out")})
                 if v.get("verify_error_first"):
                     st["verify_error_first"] = v["verify_error_first"]
                     log(f"  {shard}: {v['verify_errors']} sequence(s) failed in verification, first: {v['verify_error_first']}")

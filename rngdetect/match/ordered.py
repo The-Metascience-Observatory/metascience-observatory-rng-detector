@@ -4,6 +4,7 @@ plus two exhaustive scans used when fingerprints cannot be used or a seed is alr
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -79,8 +80,10 @@ class _RunningFit:
 
 
 def verify_candidate(values: np.ndarray, precision: float, stream: np.ndarray, offset: int,
-                     stream_id: int, search: float) -> list[Block]:
-    """Grow every block consistent with `stream` at `offset`; keep those whose evidence beats `search` bits."""
+                     stream_id: int, search: float, deadline: float | None = None) -> list[Block]:
+    """Grow every block consistent with `stream` at `offset`; keep those whose evidence beats `search` bits.
+    `deadline` (a `time.time()` value) returns the blocks found so far once passed: a long column whose
+    blocks fit but fail the evidence test is regrown from every start, quadratic in its length."""
     n = len(values)
     L = len(stream)
     lo = max(0, -offset)
@@ -107,6 +110,8 @@ def verify_candidate(values: np.ndarray, precision: float, stream: np.ndarray, o
         if not good[j]:
             j += 1
             continue
+        if deadline is not None and time.time() > deadline:
+            break
         rf = _RunningFit()
         for t in range(j, j + w):
             rf.add(s_c[t], obs_c[t])
@@ -281,11 +286,13 @@ def scan_correlation(seq: Sequence, index: StreamIndex, stream_ids: np.ndarray, 
 
 
 def scan_streams(seq: Sequence, index: StreamIndex, stream_ids: np.ndarray, step: int | None = None,
-                 backend=None) -> list[Block]:
+                 backend=None, deadline: float | None = None) -> list[Block]:
     """Exhaustive sliding scan of a few streams (e.g. all streams of one seed) at every offset.
 
     Used once a seed is known from another sequence on the same page; it does not depend on
-    the fingerprint index and so covers the whole raw stream length.
+    the fingerprint index and so covers the whole raw stream length. `deadline` (a `time.time()`
+    value) stops the scan early with the blocks found so far: one long column took hours
+    (u040088, 2026-11-29). Callers compare the clock with it to know the scan was cut.
     """
     from numpy.lib.stride_tricks import sliding_window_view as swv
     if not _usable(seq):
@@ -307,7 +314,11 @@ def scan_streams(seq: Sequence, index: StreamIndex, stream_ids: np.ndarray, step
         dx = X - X.mean(axis=1, keepdims=True)
         vx = (dx * dx).sum(axis=1)
         seen_offsets: set[int] = set()
+        if deadline is not None and time.time() > deadline:
+            break
         for i in starts:
+            if deadline is not None and time.time() > deadline:
+                break
             y = values[i:i + w]
             dy = y - y.mean()
             with np.errstate(divide="ignore", invalid="ignore"):
@@ -321,6 +332,7 @@ def scan_streams(seq: Sequence, index: StreamIndex, stream_ids: np.ndarray, step
                 if off < -n or off in seen_offsets:
                     continue
                 seen_offsets.add(off)
-                blocks.extend(verify_candidate(values, seq.precision, stream, off, int(sid), search))
-    blocks.extend(scan_correlation(seq, index, np.asarray(stream_ids), backend=backend))
+                blocks.extend(verify_candidate(values, seq.precision, stream, off, int(sid), search, deadline))
+    if deadline is None or time.time() <= deadline:
+        blocks.extend(scan_correlation(seq, index, np.asarray(stream_ids), backend=backend))
     return _dedupe(blocks)
