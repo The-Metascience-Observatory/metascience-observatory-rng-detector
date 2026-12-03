@@ -17,8 +17,8 @@ Set `{AI_NAME}` to the model and tool that runs the agent, e.g. `Claude Opus 5.5
 ---
 
 You are preparing a reproduction repository for one scientific paper. An automated screen
-(`rngdetect`) found that some values the paper publishes, in its tables or supplementary
-spreadsheets, equal the output of a seeded random-number generator. Your job has four parts:
+(`rngdetect`) found that some values the paper publishes, in its tables, supplementary
+spreadsheets or the plotted points of its figures, equal the output of a seeded random-number generator. Your job has four parts:
 1. Find out exactly which published values a generator reproduces, and how.
 2. Decide from the paper itself whether those values are presented as real data or results.
 3. If they are, build a self-contained git repository that lets anyone regenerate them and
@@ -123,7 +123,10 @@ The findings and the kit are leads, not results. They can be incomplete:
   - `.../10.1038--s41467-023-43066-9/Nature-Communications-2023-PMC10636191-10.1038--s41467-023-43066-9-striatal-latencies/` (source data plotted in a
     figure, statistical tests rechecked);
   - `.../10.1371--journal.pbio.3003092/PLOS-Biology-2025-PMC12002635-10.1371--journal.pbio.3003092-zona-incerta-source-data/` (generated cells
-    that do not match the published figure).
+    that do not match the published figure);
+  - `.../rng_europepmc_screen_pdfs/10.1002--acn3.51800/Annals-of-Clinical-and-Translational-Neurology-2023-PMC10351664-10.1002--acn3.51800-edema-plots/`
+    (dots of a vector figure in the article PDF: `extract_figure_points.py`, a tolerance in axis
+    units, and `make_overlays.py` with its `overlays/` figures in the README).
 
 ## Rules
 
@@ -248,7 +251,9 @@ finding for this paper goes in it, and the README explains every one.
 | `replay.R` | if the paper says it used R, or the stream is R's: the same recipe in base R |
 | `checks.py` | consistency checks that need no generator: recomputed summaries, rounding patterns, sign patterns, comparison with an earlier version |
 | `compare.csv` | written by `replay.py`, with the columns below |
-| `requirements.txt` | `numpy`, plus `scipy` only if `checks.py` needs it |
+| `extract_figure_points.py` | PDF figure findings only: reads the plotted points and axis ticks from `sources/<doi>.pdf` (PyMuPDF) and writes `<name>.csv` |
+| `make_overlays.py`, `overlays/figure_<N>_overlay.png` | PDF figure findings only: one overlay image per figure with reproduced points; see "Overlay figures" below |
+| `requirements.txt` | `numpy`, plus `scipy` only if `checks.py` needs it, and `pymupdf` and `matplotlib` for a PDF figure finding's scripts |
 | `.gitignore` | the comment `# third-party documents kept for local reference only, not for redistribution`, then `sources/`; then `# run records and logs: kept locally, not published` and the lines `*run_meta*.json`, `*.log`, `*_log.txt`, `log.txt`. Don't cite these files in the README: state the numbers (e.g. sequences tested) in the text |
 | `sources/` | downloaded material; not committed |
 | `rngdetect_replay_kit/` | added by `scripts/backfill_repo_kits.py` in Step 5; don't write it yourself |
@@ -265,8 +270,44 @@ No `.github/workflows` and no CI.
   - For categorical cells, leave `diff` blank and compare as text.
 - There is no match column. The pass or fail decision lives in `replay.py`'s exit code.
 
+**Overlay figures (PDF figure findings).** When a finding's `inputs.file` is the article PDF and
+its `location` ends in `x axis` or `y axis` (the matched values are points plotted in a figure;
+`column axis` is a table typeset in the PDF and needs none), the repo must show, on the figure itself, which
+points the generator reproduces. Tables and spreadsheets need none of this.
+
+- Write `make_overlays.py` (PyMuPDF, NumPy, matplotlib with `matplotlib.use("Agg")`; no
+  `rngdetect` import). Copy the worked
+  example's script and adapt it. It reads `sources/<doi>.pdf`, your points CSV and `compare.csv`,
+  and writes one PNG per figure that has at least one reproduced point:
+  `overlays/figure_<N>_overlay.png` (`figure_S3_overlay.png` for a supplementary figure).
+- Each PNG has two panels of the same crop of the PDF page, rendered at about 6 pixels per point:
+  - left: the figure as published, nothing added;
+  - right: the same figure with
+    - a red ring around every published point that `replay.py` reproduces;
+    - a black `+` at each generated value, drawn at the point's own position on the other axis
+      and at the generated value's position on the matched axis (convert it with the same axis
+      calibration as the extraction). When the match holds, each `+` sits in the centre of its
+      ring;
+    - a grey ring around every extracted point of the figure that is **not** reproduced;
+    - a small label on each reproduced group: its stream positions and constants
+      (`draws 120-149`, `23.26 + 5.38 z`);
+    - a legend for the three markers, and the largest |published − generated| in the figure.
+- The panel title states the count: `Figure 6: 60 of 120 dots reproduced by R set.seed(1); rnorm()`.
+  Titles and labels follow the neutral-language rule.
+- Markers come from `compare.csv` and the points CSV, never from typed-in coordinates. Only points
+  that `replay.py` counts as reproduced get a red ring.
+- No close-ups: one overlay PNG per figure and nothing else in `overlays/`. If a group is dense,
+  make its markers smaller or thinner rather than adding a zoomed image. The worked example's
+  `make_overlays.py` also writes `figure_5_zoom_cvvh_day7.png`; leave that part out when you
+  copy it.
+- **Look at every PNG** (open the image file) before committing. Check that the crop shows the
+  whole figure with its axes and legend, that no ring is off its dot, that labels don't hide
+  points, and that the markers are visible against the figure's own colours. Fix and rerun
+  until they are.
+- Commit the PNGs (each under about 1 MB) and `make_overlays.py`. The PDF stays in `sources/`.
+
 **`README.md` outline** (aim for at most about 1,800 words, never more than 2,200 not counting
-the kit's "Generator details" section; the hand-built examples are 1,200–1,800). Put long lists of
+the kit's "Generator details" section or "Figure overlays"; the hand-built examples are 1,200–1,800). Put long lists of
 secondary observations in `checks.py`'s output and summarise them in the README:
 
 1. **Title.** `# Reproducing data in "<exact paper title>" with a random number generator`.
@@ -306,6 +347,22 @@ secondary observations in `checks.py`'s output and summarise them in the README:
    - For long data, show the first and last rows of each block and point to `compare.csv` for
      the rest.
    - Build the table from `compare.csv`; don't type it by hand.
+   - **PDF figure findings:** directly after the table, a `## Figure overlays` section. One
+     sentence explaining the markers (red ring: published point the generator reproduces; black
+     `+`: the generated value; grey ring: not reproduced), then every overlay image as
+     `![Figure <N>: <n> of <m> points reproduced](overlays/figure_<N>_overlay.png)`, each followed
+     by one credit line: `Figure <N> of <first author> et al. <year> (<licence, e.g. CC BY 4.0>),
+     with markers added.` Take the licence from the article XML's `<license>`. The QA gate fails
+     if an overlay image is missing from the README.
+   - **More than one seed or generator:** directly after the table (and after the overlays, if
+     any), a `## Blocks by seed` section. One sentence naming the generator(s) and the number of
+     seeds, then a table with one row per seed (and generator, if there are several): seed,
+     generator, number of blocks, cells, draws used (merged 0-based ranges), and where (panel or
+     column, with cell ranges or rows). End with a total row. Build it from your groups file with
+     a script, not by hand; every block `replay.py` reproduces must appear in it. Then state, in
+     a sentence or two, any structure the table shows: a seed restarted in another figure or
+     sheet (so two blocks share the same draws), seeds that follow a pattern, or draws no block
+     uses. The QA gate does not count this table's rows towards the README length.
 6. **Supporting observations** (`python checks.py`). Each one is numbered, with the numbers.
 7. Optional sections where they apply: an earlier version (cohort size, identical rows), or
    whether the published figures are plotted from these values.
@@ -378,7 +435,9 @@ the link back.
 ## Step 5: verify, commit, push
 
 1. Run `python replay.py` (exit 0), `python checks.py`, `octave --no-gui --quiet replay.m` and/or
-   `Rscript replay.R` from inside the repo. Each must report every claimed cell reproduced.
+   `Rscript replay.R` from inside the repo. Each must report every claimed cell reproduced. For
+   a PDF figure finding, run `python make_overlays.py` last (it reads `compare.csv`) and look at
+   each PNG it writes.
 2. Reread the README against the outline and the rules. Check every number in it against
    `compare.csv` or `checks.py`'s output.
 3. Run `git init -b main` in the repo. Then add the replay kit and its README section:

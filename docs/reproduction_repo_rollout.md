@@ -64,6 +64,10 @@ first job is a triage decision for every folder; the expected number of repos is
      decision is `repo` (`pending` allows either).
    - **Repo name:** `<Journal>-<year>-PMC<id>-<paper folder>-<up to 5 words>`, at most 100
      characters.
+   - **PDF figure findings** (added 2026-11-20; a finding whose `inputs.file` is the article PDF and whose location is an `x axis` or `y axis`):
+     `make_overlays.py` and `overlays/figure_<N>_overlay.png` are committed, and the README shows
+     every overlay image. The repo agent draws them (prompt, "Overlay figures"). Repos built
+     before this date have none and fail these checks until they are backfilled.
    - **README layout:** title format, summary bullets, the rngdetect version line, no "how it was
      found" section, the funding statement as the last line with no "federal funder" wording, the
      AI-assistance sentence, none of the words fabricated, fraud, fake or misconduct.
@@ -184,6 +188,8 @@ It recomputes the claim itself, without reading the repo's code, as the pilot's
    - Claude Opus, headless via `claude -p`, as the builder, with Gemini Argon (agy) as the
      independent verifier (recommended: a cross-model check);
    - or Gemini as builder, as in the pilot (it worked, but wrote long READMEs).
+   - `scripts/run_repo_agents.py --backend agy` runs either stage on Antigravity (default model
+     `gemini-3.8-flash-high`; `agy models` lists what this account has — no "Argon" today).
 2. **Category A papers:** triage note only (recommended), or repos for those too.
 3. **The 5 Gemini pilot repos:** trim them to the length rules in Stage 5 (recommended), or
    rebuild them with the new prompt.

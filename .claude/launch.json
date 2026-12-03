@@ -22,6 +22,15 @@
         "/home/dan/Dropbox/AAA_METASCIENCE_OBSERVATORY/website/scaling-forensic-metascience/scripts/serve-out.mjs"
       ],
       "port": 3211
+    },
+    {
+      "name": "workbench-figures-qa",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "export PATH=$HOME/.nvm/versions/node/v22.23.1/bin:$PATH && PORT=3108 METASCIENCE_NEXT_DIST=.next-figures-qa npm --prefix /home/dan/Dropbox/AAA_METASCIENCE_OBSERVATORY/AA_forensic_metascience/forensic-metascience-ai-toolkit/webapp run dev"
+      ],
+      "port": 3108
     }
   ]
 }

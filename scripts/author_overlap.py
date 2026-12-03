@@ -1,6 +1,11 @@
 """Shared authors across the rng_europepmc_screen paper folders.
 
-usage: python scripts/author_overlap.py SCREEN_DIR OUT_DIR
+usage: python scripts/author_overlap.py SCREEN_DIR [SCREEN_DIR ...] OUT_DIR [--cats ABC] [--skip-group NAME ...]
+
+Several screen projects can be given at once (for example rng_europepmc_screen and
+rng_europepmc_screen_pdfs); folders are then named <project>/<folder>. --cats keeps only papers
+whose category is one of the letters given; --skip-group leaves out a grouped folder (for
+example screen_artefacts).
 
 Reads every paper folder (top level and grouped folders such as likely_innocent/; symlinks
 skipped), takes its category from rng_triage.md (else the phase 1 table review, else
@@ -44,11 +49,23 @@ def full(name: str) -> list[str]:
 
 
 def main():
-    screen, out = Path(sys.argv[1]), Path(sys.argv[2])
+    args, cats, skip = [], None, set()
+    it = iter(sys.argv[1:])
+    for a in it:
+        if a == "--cats":
+            cats = set(next(it).upper())
+        elif a == "--skip-group":
+            skip.add(next(it))
+        else:
+            args.append(a)
+    screens, out = [Path(a) for a in args[:-1]], Path(args[-1])
+    multi = len(screens) > 1
     out.mkdir(parents=True, exist_ok=True)
     rev = {r["pmcid"]: r["category"][0] for r in csv.DictReader(open(REVIEW))} if REVIEW.exists() else {}
     papers = []
-    for d in folders(screen):
+    for screen, d in ((s, d) for s in screens for d in folders(s)):
+        if d.parent != screen and d.parent.name in skip:
+            continue
         md = json.loads((d / "metadata.json").read_text())
         t = (d / "rng_triage.md").read_text() if (d / "rng_triage.md").exists() else ""
         m = re.search(r"^\**Category\**:?\**\s*([ABC])", t, re.M | re.I)
@@ -63,7 +80,9 @@ def main():
         repo = next((x.name for x in d.iterdir() if x.is_dir() and (x / ".git").exists()), "")
         if not cat and repo:
             cat, src = "C", "case repo"
-        papers.append(dict(folder=d.name, group=d.parent.name if d.parent != screen else "", pmcid=pmcid,
+        if cats and (cat or "") not in cats:
+            continue
+        papers.append(dict(folder=f"{screen.name}/{d.name}" if multi else d.name, group=d.parent.name if d.parent != screen else "", pmcid=pmcid,
                            cat=cat or "untriaged", src=src or "", repo=repo,
                            doi=md.get("doi") or d.name.replace("--", "/"), year=md.get("year"),
                            journal=md.get("journal"), title=md.get("title")))

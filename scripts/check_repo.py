@@ -7,6 +7,7 @@ Prints one line per check (ok / BAD / warn) and exits 1 if any check is BAD. --n
 running the replay scripts.
 """
 import glob
+import json
 import re
 import subprocess
 import sys
@@ -92,7 +93,15 @@ for R in repos:
     check(not re.search(r"\b(fabricat\w*|fraud\w*|fake\w*|misconduct)\b", readme, re.I), "no loaded words")
     check("<!-- rngdetect-kit:start -->" in readme and (R / "rngdetect_replay_kit").is_dir(),
           "replay kit backfilled (scripts/backfill_repo_kits.py --paper)")
-    words = len(re.sub(r"<!-- rngdetect-kit:start -->.*?<!-- rngdetect-kit:end -->", "", readme, flags=re.S).split())
+    counted = re.sub(r"<!-- rngdetect-kit:start -->.*?<!-- rngdetect-kit:end -->", "", readme, flags=re.S)
+    counted = re.sub(r"^## Figure overlays\n.*?(?=^## )", "", counted, flags=re.S | re.M)   # images and their credit lines
+    counted = re.sub(r"^## Blocks by seed\n.*?(?=^## )",                    # generated table rows
+                     lambda m: "\n".join(x for x in m.group(0).splitlines() if not x.startswith("|")),
+                     counted, flags=re.S | re.M)
+    fin = recipe_check.recipe(counted)                                       # the Finding program:
+    if fin:                                                                  # capped at 100 lines instead
+        counted = counted.replace(fin[1], "", 1)
+    words = len(counted.split())
     recipe = recipe_check.problems(R, run_code=RUN)
     check(not recipe, "Finding code is the complete program and runs as it stands" + (f": {recipe[0]}" if recipe else ""))
     check(words <= 2000, f"README length {words} words (target about 1,800, limit 2,200)", "BAD" if words > 2200 else "warn")
@@ -137,6 +146,24 @@ for R in repos:
         head = (R / "compare.csv").read_text(encoding="utf-8", errors="replace").splitlines()[0].lower()
         check("published" in head and "generated" in head and "diff" in head, "compare.csv has published/generated/diff")
         check(not re.search(r"(^|,|_)match(,|$)", head), "compare.csv has no match column")
+    # PDF figure findings (plotted points: location "Page N, x axis" or "y axis"; a table typeset in
+    # the PDF is "column axis"): an overlay image per figure, each one shown in the README
+    try:
+        fj = json.loads((F / "forensic_review_rng" / "findings.v2.json").read_text())
+        pdf_finding = any(str((f.get("inputs") or {}).get("file", "")).lower().endswith(".pdf")
+                          and re.search(r"\b[xy] axis\b", str(f.get("location", "")))
+                          for f in fj.get("findings", []))
+    except (OSError, ValueError):
+        pdf_finding = False
+    if pdf_finding:
+        pngs = [t for t in tracked if re.fullmatch(r"overlays/figure_[A-Za-z0-9]+_overlay\.png", t)]
+        check("make_overlays.py" in tracked and bool(pngs),
+              "PDF figure finding: make_overlays.py and overlays/figure_<N>_overlay.png committed")
+        shown = set(re.findall(r"!\[[^\]]*\]\((overlays/[^)\s]+)\)", readme))
+        unshown = [t for t in tracked if t.startswith("overlays/") and t.endswith(".png") and t not in shown]
+        check(bool(pngs) and not unshown, "every overlay image is shown in the README (![...](overlays/...))"
+              + (f": missing {', '.join(unshown[:4])}" if unshown else ""))
+        check(not [s for s in shown if s not in tracked], "every overlay image the README shows is committed")
     own = [p for p in R.glob("*.py")]
     check(not any(re.search(r"^\s*(import|from)\s+rngdetect", p.read_text(), re.M) for p in own),
           "no repo script imports rngdetect")

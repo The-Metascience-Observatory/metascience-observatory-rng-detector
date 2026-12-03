@@ -1,7 +1,7 @@
 """Triage every new paper folder of a screen project and build its reproduction repo, unattended.
 
-    python scripts/run_repo_agents.py SCREEN_DIR [--parallel 4] [--model sonnet]
-        [--ai-name "Claude Sonnet 5.5"] [--follow UNIT ...] [--interval 900] [--once] [--dry-run]
+    python scripts/run_repo_agents.py SCREEN_DIR [--backend claude|agy] [--parallel 4] [--model M]
+        [--ai-name NAME] [--follow UNIT ...] [--interval 900] [--once] [--dry-run]
 
 Every pass:
 1. **Triage.** Folders with `forensic_review_rng/findings.v2.json` but no `rng_triage.md`, whose
@@ -15,8 +15,9 @@ Every pass:
    `SCREEN_DIR/screen_artefacts/<folder>` instead, whatever its category, and never gets a repo.
 3. **Repos.** Folders triaged B or C whose decision is `pending` and that have no repo get a
    headless agent running `prompts/reproduction_repo_agent.md` with PUSH = no. The agent
-   re-triages, and then builds the repo or writes a note. `check_repo.py` (with the replays) must
-   pass. A failed paper is retried once, with the gate's output added to the prompt. A second
+   re-triages, and then builds the repo or writes a note. For points plotted in a PDF figure it
+   also draws an overlay image per figure (which points are reproduced) and shows them in the
+   README. `check_repo.py` (with the replays) must pass. A failed paper is retried once, with the gate's output added to the prompt. A second
    failure is left for a person (runs/repo_agents/human_queue.txt).
 4. **Push.** Each repo that passes the gate is created in the GitHub org
    Metascience-Observatory-Reproductions as a PRIVATE repo and pushed, by this driver (agents
@@ -24,14 +25,21 @@ Every pass:
    that pass the gate and have no remote are pushed the same way. A name that already exists on
    GitHub is never touched. Log: runs/repo_agents/pushes.tsv. --no-push turns this off.
 
-Both agents run through the `claude` CLI (`--print`) on --model, at nice 10 with one math
-thread. The agents' `gh` and `git push` are blocked; only the driver pushes. Per-folder logs go to
+Both agents run headless on --backend: the `claude` CLI (default; --model sonnet) or Google
+Antigravity's `agy` (--model gemini-3.8-flash-high; `agy models` lists the rest), at nice 10 with
+one math thread. The agents' `gh` and `git push` are blocked (claude: --disallowedTools; agy: deny
+rules in --settings, and `gh`/`git` wrappers first on PATH that refuse them); only the driver pushes.
+agy runs with --sandbox and no file access outside the workspace (the repo, the paper folder and
+the screen dir); AGY_ALLOW pre-approves common commands but does not confine. Per-folder logs go to
 runs/repo_agents/logs/, and one row per agent run to runs/repo_rollout.csv.
 
-Billing (--auth): by default the CLI runs on the Anthropic API with the key in
+Billing (claude backend, --auth): by default the CLI runs on the Anthropic API with the key in
 ~/.config/ber/anthropic.env (ANTHROPIC_API_KEY=...). If an API run fails on billing or the key
 (credit balance too low, spend limit, invalid key), that run is repeated on the logged-in Claude
 Code subscription, and so is every later agent run of this driver. --auth subscription skips the API.
+
+Concurrency: --parallel sets how many triage batches, then repos, a pass runs at once. API-billed
+agents run up to API_SLOTS (5) at a time across all scripts; subscription runs stay one at a time.
 
 --follow: keep passing every --interval seconds while any of these systemd --user units is
 active, then do one last pass and exit. Without --follow (or with --once) a single pass is made.
@@ -40,6 +48,7 @@ active, then do one last pass and exit. Without --follow (or with --once) a sing
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import fcntl
 import json
@@ -66,8 +75,20 @@ GROUP = "likely_innocent"
 ARTEFACT_GROUP = "screen_artefacts"   # triage says the matched values are not data (e.g. plot jitter)
 ORG = "Metascience-Observatory-Reproductions"
 TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]
-API_KEY_FILE = Path.home() / ".config" / "ber" / "anthropic.env"   # ANTHROPIC_API_KEY=...; never logged
 BLOCKED = ["Bash(gh:*)", "Bash(git push:*)", "Bash(gh *)", "Bash(git push *)", "WebSearch"]
+API_KEY_FILE = Path.home() / ".config" / "ber" / "anthropic.env"   # ANTHROPIC_API_KEY=...; never logged
+BACKENDS = {"claude": ("sonnet", "Claude Sonnet 5.5"),
+            "agy": ("gemini-3.8-flash-high", "Gemini 3.8 Flash, Google Antigravity")}
+# agy -p has no tool allowlist flag; these go in --settings. In the smoke test a command not on the list
+# (`ps aux`) still ran, so the list pre-approves, it does not confine; the sandbox and the PATH wrappers
+# are the real limits. Deny rules are meant to win over allow rules (not yet seen in a run).
+AGY_ALLOW = [f"command({c})" for c in (
+    "python", "python3", "/home/dan/anaconda3/bin/python", "rngdetect", "Rscript", "R", "octave",
+    "git", "ls", "cat", "head", "tail", "grep", "find", "sed", "awk", "wc", "sort", "uniq", "diff", "cut",
+    "tr", "mkdir", "cp", "mv", "rm", "touch", "echo", "printf", "pwd", "cd", "file", "stat", "du",
+    "md5sum", "sha256sum", "xxd", "od", "unzip", "tar", "gzip", "pdftotext", "jq", "test", "true",
+    "which", "env", "timeout", "nice", "nproc", "date")]
+AGY_DENY = ["command(gh)", "command(git push)", "command(git remote add)", "command(curl)", "command(wget)"]
 LOCK = threading.Lock()
 RESOURCES = """
 
@@ -139,6 +160,50 @@ def env() -> dict:
     return e
 
 
+GIT_SHIM = r"""#!/bin/sh
+# The git subcommand is the first word after git's own options (-C DIR, -c KEY=VAL, --flags).
+skip=0
+for a in "$@"; do
+  if [ $skip = 1 ]; then skip=0; continue; fi
+  case "$a" in
+    -C|-c|--git-dir|--work-tree|--namespace) skip=1 ;;
+    -*) ;;
+    push|send-pack|remote) echo "git $a is blocked for agents; the driver pushes" >&2; exit 1 ;;
+    *) break ;;
+  esac
+done
+exec REAL_GIT "$@"
+"""
+
+
+def shims() -> Path:
+    """`gh` and `git` wrappers put first on an agy agent's PATH: `gh` and `git push` are refused, other
+    git commands go to the real git. Backs up agy's deny rules, which `bash -c` or a script could slip."""
+    d = OUT / "agy_shims"
+    d.mkdir(parents=True, exist_ok=True)
+    real_git = shutil.which("git", path=os.environ["PATH"].replace(str(d), ""))
+    (d / "gh").write_text("#!/bin/sh\necho 'gh is blocked for agents; the driver pushes' >&2\nexit 1\n")
+    (d / "git").write_text(GIT_SHIM.replace("REAL_GIT", real_git))
+    for f in ("gh", "git"):
+        (d / f).chmod(0o755)
+    return d
+
+
+def trailer(backend: str, ai_name: str) -> str:
+    """The last line of an agent's commits (the prompt's {COMMIT_TRAILER})."""
+    return (f"Co-Authored-By: {ai_name} <noreply@anthropic.com>" if backend == "claude"
+            else f"Prepared with AI assistance: {ai_name}")
+
+
+def limit_hit(tail: str, backend: str) -> bool:
+    """The agent stopped on a usage limit or quota (not the paper's fault)."""
+    tail = tail.lower()
+    if backend == "claude":
+        return "hit your" in tail and "limit" in tail
+    return any(s in tail for s in ("resource_exhausted", "quota", "rate limit", "status 429", "code 429",
+                                   "usage limit"))
+
+
 def api_key() -> str | None:
     """ANTHROPIC_API_KEY from API_KEY_FILE (a `KEY=value` env file), else from the environment."""
     try:
@@ -159,12 +224,13 @@ def api_unusable(tail: str) -> bool:
                                    "invalid api key", "invalid x-api-key", "authentication_error"))
 
 
-def claude(prompt: str, add_dirs: list[Path], model: str, timeout: int, log_path: Path) -> tuple[int, float]:
-    if AUTH["mode"] == "api" and not API_OUT.is_set():
+def agent(prompt: str, add_dirs: list[Path], model: str, timeout: int, log_path: Path,
+          backend: str = "claude") -> tuple[int, float]:
+    if backend == "claude" and AUTH["mode"] == "api" and not API_OUT.is_set():
         key = api_key()
         if key:
             start = log_path.stat().st_size if log_path.exists() else 0
-            rc, mins = _claude(prompt, add_dirs, model, timeout, log_path, key)
+            rc, mins = _agent(prompt, add_dirs, model, timeout, log_path, backend, key)
             with open(log_path, errors="replace") as fh:
                 fh.seek(start)
                 tail = fh.read()[-1500:]
@@ -176,48 +242,105 @@ def claude(prompt: str, add_dirs: list[Path], model: str, timeout: int, log_path
         else:
             API_OUT.set()
             log(f"no ANTHROPIC_API_KEY in {API_KEY_FILE}: agents run on the Claude Code subscription")
-    return _claude(prompt, add_dirs, model, timeout, log_path, None)
+    return _agent(prompt, add_dirs, model, timeout, log_path, backend, None)
 
 
-def _claude(prompt: str, add_dirs: list[Path], model: str, timeout: int, log_path: Path,
-            key: str | None) -> tuple[int, float]:
+def _agent(prompt: str, add_dirs: list[Path], model: str, timeout: int, log_path: Path,
+           backend: str, key: str | None) -> tuple[int, float]:
+    e = env()
     # Billing: with a key the CLI bills the Anthropic API; without one it uses the logged-in
     # Claude Code subscription. Never inherit a key or token from the driver's own environment.
-    e = env()
     for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
         e.pop(k, None)
     if key:
         e["ANTHROPIC_API_KEY"] = key
-    cmd = ["nice", "-n", "10", "claude", "--print", "--model", model, "--output-format", "text",
-           "--permission-mode", "acceptEdits", "--allowedTools", *TOOLS, "--disallowedTools", *BLOCKED]
-    for a in add_dirs:
-        cmd += ["--add-dir", str(a)]
+    if backend == "claude":
+        cmd = ["nice", "-n", "10", "claude", "--print", "--model", model, "--output-format", "text",
+               "--permission-mode", "acceptEdits", "--allowedTools", *TOOLS, "--disallowedTools", *BLOCKED]
+        for a in add_dirs:
+            cmd += ["--add-dir", str(a)]
+        stdin = prompt
+    elif backend == "agy":
+        # Keep file access to the workspace (cwd + --add-dir) and run commands in agy's terminal sandbox:
+        # the 2026-11-19 smoke test ran `ps aux` (not on AGY_ALLOW) and read ~/.claude/ session files.
+        settings = {"permissions": {"allow": AGY_ALLOW, "deny": AGY_DENY}, "allowNonWorkspaceAccess": False}
+        cmd = ["nice", "-n", "10", "agy", "--model", model, "--output-format", "text", "--mode", "accept-edits",
+               "--disable-slash-commands", "--sandbox", "--settings", json.dumps(settings)]
+        for a in add_dirs:
+            cmd += ["--add-dir", str(a)]
+        # agy takes the prompt as --print's value only (it does not read stdin in text mode); one argv
+        # string is capped at 128 KiB on Linux, so a long prompt goes through a file.
+        if len(prompt.encode()) < 100_000:
+            cmd.append(f"--print={prompt}")
+        else:
+            pf = log_path.with_suffix(".prompt.md")
+            pf.write_text(prompt)
+            cmd.append(f"--print=Read the file {pf} in full and carry out its instructions exactly.")
+        stdin = None
+        e["PATH"] = f"{shims()}:{e['PATH']}"
+    else:
+        raise ValueError(f"unknown backend {backend}")
     t0 = time.time()
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with open(log_path, "a") as fh:
-        via = " via Anthropic API" if key else " via Claude Code subscription"
-        fh.write(f"\n===== {datetime.now().isoformat(timespec='seconds')} model {model}{via}\n")
+        via = "" if backend != "claude" else (" via Anthropic API" if key else " via Claude Code subscription")
+        fh.write(f"\n===== {datetime.now().isoformat(timespec='seconds')} {backend} model {model}{via}\n")
         fh.flush()
-        # One agent at a time across every script that runs them (this driver, fix_recipes.py, ...).
-        with open(OUT / "agent.lock", "w") as lk:
-            fcntl.flock(lk, fcntl.LOCK_EX)
+        # Shared across every script that runs agents (this driver, fix_recipes.py, ...): API-billed
+        # claude runs take one of API_SLOTS slots, every other run the single subscription lock.
+        with agent_slot(backend == "claude" and key is not None):
             t0 = time.time()
             try:
-                r = subprocess.run(cmd, input=prompt, cwd=HERE, stdout=fh, stderr=subprocess.STDOUT, text=True,
-                                   timeout=timeout, env=e)
+                r = subprocess.run(cmd, input=stdin, cwd=HERE, stdout=fh, stderr=subprocess.STDOUT, text=True,
+                                   timeout=timeout, env=e,
+                                   stdin=None if stdin is not None else subprocess.DEVNULL)
                 rc = r.returncode
             except subprocess.TimeoutExpired:
                 fh.write("\n===== TIMEOUT\n")
                 rc = 124
-    tail = log_path.read_text(errors="replace")[-600:].lower()
-    if "hit your" in tail and "limit" in tail:   # Claude usage limit: not the paper's fault
+    if limit_hit(log_path.read_text(errors="replace")[-600:], backend):
         LIMITED.set()
         rc = 75
     return rc, (time.time() - t0) / 60
 
 
+claude = agent   # scripts/fix_recipes.py calls it by this name
+
+
 LIMITED = threading.Event()
 API_OUT = threading.Event()     # the API key failed (credits, spend limit, bad key): subscription from now on
+ONE_AT_A_TIME = True            # scripts/backfill_overlays.py --parallel N turns the shared lock off
+API_SLOTS = 5                   # Dan, 2026-11-20: up to 5 API-billed agents at once (subscription runs: one)
+
+
+@contextlib.contextmanager
+def agent_slot(api: bool):
+    """Hold an agent slot while the agent runs. Subscription (and agy) runs share the one `agent.lock`,
+    so they stay one at a time (usage limits). API-billed runs take any free `agent_api_<i>.lock` of
+    API_SLOTS, so at most API_SLOTS run at once across all processes. Locks are flock()s: a killed
+    process releases its slot."""
+    if not ONE_AT_A_TIME:
+        yield
+        return
+    if not api:
+        with open(OUT / "agent.lock", "w") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            yield
+        return
+    while True:
+        for i in range(API_SLOTS):
+            lk = open(OUT / f"agent_api_{i}.lock", "w")
+            try:
+                fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                lk.close()
+                continue
+            try:
+                yield
+            finally:
+                lk.close()
+            return
+        time.sleep(5)
 AUTH = {"mode": "api"}          # --auth; module-level so fix_recipes.py's calls get the same default
 
 
@@ -239,9 +362,19 @@ class State:
 
 def rollout(row: dict) -> None:
     p = HERE / "runs" / "repo_rollout.csv"
-    cols = ["time", "stage", "paper", "category", "decision", "minutes", "agent_exit", "checker", "attempt"]
+    cols = ["time", "stage", "paper", "category", "decision", "minutes", "agent_exit", "checker", "attempt",
+            "backend"]
     with LOCK:
         new = not p.exists()
+        if not new:                       # a file from before the backend column: rows before it were claude
+            with open(p, newline="") as fh:
+                old = list(csv.DictReader(fh))
+                head = old and list(old[0].keys())
+            if head and "backend" not in head:
+                with open(p, "w", newline="") as fh:
+                    w = csv.DictWriter(fh, cols)
+                    w.writeheader()
+                    w.writerows({**{k: r.get(k, "") for k in cols}, "backend": "claude"} for r in old)
         with open(p, "a", newline="") as fh:
             w = csv.DictWriter(fh, cols)
             if new:
@@ -323,7 +456,8 @@ def run_triage(batch: list[Path], a, st: State) -> None:
               .replace("{AI_NAME}", a.ai_name)) + RESOURCES
     for d in batch:
         st.bump("triage", d.name)
-    rc, mins = claude(prompt, [a.screen], a.model, TRIAGE_TIMEOUT, OUT / "logs" / f"triage_{names[0]}.log")
+    rc, mins = agent(prompt, [a.screen], a.model, TRIAGE_TIMEOUT, OUT / "logs" / f"triage_{names[0]}.log",
+                     a.backend)
     if rc == 75:
         for d in batch:
             st.bump("triage", d.name, -1)
@@ -334,7 +468,8 @@ def run_triage(batch: list[Path], a, st: State) -> None:
         ok, _ = gate(d, run=False) if cat else (False, "")
         rollout({"time": datetime.now().isoformat(timespec="seconds"), "stage": "triage", "paper": d.name,
                  "category": cat, "decision": dec, "minutes": round(mins / len(batch), 1), "agent_exit": rc,
-                 "checker": "PASS" if ok else "FAIL", "attempt": st.tries("triage", d.name)})
+                 "checker": "PASS" if ok else "FAIL", "attempt": st.tries("triage", d.name),
+                 "backend": a.backend})
         log(f"triage {d.name}: {cat}/{dec} gate {'PASS' if ok else 'FAIL'}")
         if ok and is_artefact(d):
             move_innocent(a.screen, d, ARTEFACT_GROUP)
@@ -353,26 +488,26 @@ def run_repo(d: Path, a, st: State) -> None:
     prompt = (prompt_body("reproduction_repo_agent.md").replace("{PAPER_FOLDER}", str(d)).replace("{PUSH}", "no")
               .replace("{PRIOR_TRIAGE}", "\n\n" + prior + "\n")
               .replace("{AI_NAME}", a.ai_name)
-              .replace("{COMMIT_TRAILER}", f"Co-Authored-By: {a.ai_name} <noreply@anthropic.com>")) + RESOURCES
+              .replace("{COMMIT_TRAILER}", trailer(a.backend, a.ai_name))) + RESOURCES
     last = OUT / "gate" / f"{d.name}.txt"
     if attempt > 1 and last.exists():
         prompt += ("\n\n## Earlier attempt\n\nAn earlier attempt on this folder failed the QA gate. Its output was:\n\n```\n"
                    + last.read_text()[-4000:] + "\n```\nStart from what is in the folder; fix every BAD line.")
-    rc, mins = claude(prompt, [d, a.screen], a.model, REPO_TIMEOUT, OUT / "logs" / f"repo_{d.name}.log")
+    rc, mins = agent(prompt, [d, a.screen], a.model, REPO_TIMEOUT, OUT / "logs" / f"repo_{d.name}.log", a.backend)
     if rc == 75:
         st.bump("repo", d.name, -1)
         log(f"repo {d.name}: usage limit, not counted")
         return
     if has_repo(d):                   # the README notice, in case the agent left it out or changed it
         subprocess.run([PY, "scripts/add_important.py", str(d), "--commit", "--trailer",
-                        f"Co-Authored-By: {a.ai_name} <noreply@anthropic.com>"], cwd=HERE, capture_output=True)
+                        trailer(a.backend, a.ai_name)], cwd=HERE, capture_output=True)
     ok, out = gate(d, run=True)
     last.parent.mkdir(exist_ok=True)
     last.write_text(out)
     cat, dec = triage_info(d)
     rollout({"time": datetime.now().isoformat(timespec="seconds"), "stage": "repo", "paper": d.name, "category": cat,
              "decision": dec, "minutes": round(mins, 1), "agent_exit": rc, "checker": "PASS" if ok else "FAIL",
-             "attempt": attempt})
+             "attempt": attempt, "backend": a.backend})
     log(f"repo {d.name}: {cat}/{dec} repo={has_repo(d)} gate {'PASS' if ok else 'FAIL'} ({mins:.0f} min)")
     if ok and cat == "A":
         move_innocent(a.screen, d)
@@ -437,11 +572,14 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("screen", type=Path)
     ap.add_argument("--parallel", type=int, default=4)
-    ap.add_argument("--model", default="sonnet")
+    ap.add_argument("--backend", choices=sorted(BACKENDS), default="claude",
+                    help="agent CLI: claude (Claude Code) or agy (Google Antigravity)")
+    ap.add_argument("--model", help="default: sonnet (claude), gemini-3.8-flash-high (agy)")
     ap.add_argument("--auth", choices=["api", "subscription"], default="api",
-                    help="billing: api (default; the key in ~/.config/ber/anthropic.env, falling back to the "
-                         "Claude Code subscription once the API is out of credits) or subscription only")
-    ap.add_argument("--ai-name", default="Claude Sonnet 5.5")
+                    help="claude backend billing: api (default; the key in ~/.config/ber/anthropic.env, "
+                         "falling back to the Claude Code subscription once the API is out of credits) "
+                         "or subscription (the logged-in Claude Code account only)")
+    ap.add_argument("--ai-name", help="name in notes and commit trailers; default per backend")
     ap.add_argument("--follow", nargs="*", default=[])
     ap.add_argument("--interval", type=int, default=900)
     ap.add_argument("--once", action="store_true")
@@ -450,6 +588,10 @@ def main() -> None:
                     help="build repos locally only (default: push each passing repo to GitHub, private)")
     a = ap.parse_args()
     AUTH["mode"] = a.auth
+    a.model = a.model or BACKENDS[a.backend][0]
+    a.ai_name = a.ai_name or BACKENDS[a.backend][1]
+    if not shutil.which(a.backend):
+        sys.exit(f"{a.backend} CLI not found on PATH")
     a.screen = a.screen.resolve()
     OUT.mkdir(parents=True, exist_ok=True)
     lockf = open(OUT / "driver.lock", "w")
@@ -462,7 +604,7 @@ def main() -> None:
         following = bool(a.follow) and not a.once and active(a.follow)
         n = one_pass(a, st)
         if LIMITED.is_set():
-            log("Claude usage limit reached; waiting 30 min before the next pass")
+            log(f"{a.backend} usage limit reached; waiting 30 min before the next pass")
             time.sleep(1800)
             LIMITED.clear()
             continue
