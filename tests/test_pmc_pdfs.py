@@ -94,3 +94,27 @@ def test_streams_screens_and_deletes(bucket, small_index_dir, tmp_path):
     assert kept == ["PMC1.2.pdf"]                                          # only the article with a hit
     want = json.loads((bucket.parent / "bucket" / "metadata" / "PMC1.2.json").read_text())["pdf_url"]
     assert hashlib.md5((out / "hit_pdfs" / "PMC1.2.pdf").read_bytes()).hexdigest() == want.rsplit("=", 1)[1]
+
+
+def test_saves_values_for_reuse_scans(bucket, small_index_dir, tmp_path):
+    """Every extracted sequence goes to <run>/values/<unit>.parquet; a re-plotted copy shares key_affine."""
+    import duckdb
+    out = tmp_path / "run"
+    pmc_pdfs.run(out, fraction=1.0, jobs=1, index_dir=small_index_dir, margin=30, gpu=False, nice=0,
+                 mirror=bucket, spool=tmp_path / "spool", unit_articles=3, log=lambda *a: None)
+    files = sorted((out / "values").glob("*.parquet"))
+    assert files and not list((out / "values").glob("*.tmp"))
+    t = duckdb.sql(f"SELECT pmcid, kind, n, matched, key_affine, len(values) AS lv FROM '{out}/values/*.parquet'").fetchall()
+    assert {r[0] for r in t} == {"PMC1.2", "PMC2.1"} and all(r[2] == r[5] for r in t)
+    assert any(r[3] for r in t) and all(r[1] == "pdf_vector" for r in t)
+
+
+def test_value_keys_are_affine_and_order_aware():
+    from rngdetect.corpus.value_store import keys
+    v = np.random.default_rng(1).normal(size=30)
+    k, k2 = keys(v, 1e-6), keys(3.5 - 2.0 * v, 1e-3)        # rescaled, shifted, flipped
+    assert k["key_affine"] == k2["key_affine"] and k["key_sorted"] == k2["key_sorted"]
+    assert k["key_exact"] != k2["key_exact"]
+    k3 = keys(v[::-1].copy(), 1e-6)
+    assert k3["key_affine"] != k["key_affine"] and k3["key_sorted"] == k["key_sorted"]
+    assert keys(np.ones(5), 0.01)["key_affine"] is None

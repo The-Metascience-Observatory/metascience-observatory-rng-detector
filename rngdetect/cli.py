@@ -194,7 +194,8 @@ def cmd_pmc_pdfs(a):
     ids = set(Path(a.pmcids).read_text().split()) if a.pmcids else None
     tot = _corpus_run(a, lambda: pmc_pdfs.run(Path(a.out), fraction=a.fraction, pmcids=ids, jobs=a.jobs, index_dir=a.index,
                        margin=a.margin_bits, gpu=not a.cpu, nice=a.nice, mirror=Path(a.mirror),
-                       unit_articles=a.unit_articles, metadata=a.metadata, fetch_threads=a.fetch_threads))
+                       unit_articles=a.unit_articles, metadata=a.metadata, fetch_threads=a.fetch_threads,
+                       save_values=not a.no_save_values))
     print(json.dumps(tot))
 
 
@@ -401,6 +402,8 @@ def main(argv=None):
                     help="where each article's record (PDF link, MD5) is read: auto (default: the mirror's copy, "
                          "the bucket while the mirror disk is slow), mirror (always the mirror first) or bucket")
     pp.add_argument("--fetch-threads", type=int, default=pmc_pdfs.FETCH_THREADS, help="downloads at once per worker")
+    pp.add_argument("--no-save-values", action="store_true",
+                    help="don't write every extracted sequence to <out>/values/<unit>.parquet (data-reuse scans)")
     pp.add_argument("--cpu", action="store_true")
     pp.set_defaults(fn=cmd_pmc_pdfs)
 

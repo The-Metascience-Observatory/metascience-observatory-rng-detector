@@ -39,6 +39,7 @@ from pathlib import Path
 from .. import config
 from .europepmc import run_units
 from .fileset import parse_file
+from . import value_store
 from .pmc_sheets import FILE_TIMEOUT
 
 BUCKET = "https://pmc-oa-opendata.s3.amazonaws.com"   # RNGDETECT_PDF_BUCKET overrides (tests: a file:// folder)
@@ -51,6 +52,7 @@ FETCH_THREADS = 8
 MIRROR_SLOW_S = 0.3       # metadata="auto": a mirror read slower than this ...
 MIRROR_SKIP = 100         # ... sends this many articles' metadata requests to the bucket
 MARGIN = 36.0
+VALUES = "values"         # <run>/values/<unit>.parquet: every extracted sequence, for reuse scans (value_store)
 HIT_PDFS = "hit_pdfs"     # <run>/hit_pdfs/<PMCID.v>.pdf: the PDFs of articles with tier 1-2 hits, kept
 
 
@@ -253,12 +255,14 @@ def parse_unit(task: tuple) -> dict:
     name, ids, mirror, spool, timeout, *rest = task          # mirror: '' = metadata from the bucket
     fetch_threads = rest[0] if rest else FETCH_THREADS
     adaptive = bool(rest[1]) if len(rest) > 1 else False
+    values_dir = rest[2] if len(rest) > 2 else ""     # '' = don't save the extracted sequences
     mirror = Path(mirror) if mirror else None
     t0 = time.time()
     folder = Path(spool) / name
     st: dict = {"shard": name, "articles": len(ids), "files": 0, "bytes": 0, "sequences": 0, "eligible": 0,
                 "coarse": 0, "by_kind": {}, "errors": [], "fetch": {}, "per_article": []}
     seqs: list = []
+    value_rows: list = []
     try:
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)
@@ -269,7 +273,11 @@ def parse_unit(task: tuple) -> dict:
             key = rec["status"].split(":")[0]
             st["fetch"][key] = st["fetch"].get(key, 0) + 1
             if rec["status"] == "fetched":
-                r = parse_file((name, rec["pmcid"], rec["path"], config.SHEET_MAX_ROWS, timeout))
+                r = parse_file((name, rec["pmcid"], rec["path"], config.SHEET_MAX_ROWS, timeout,
+                                bool(values_dir)))
+                if values_dir:
+                    value_rows += value_store.rows_for(
+                        {"pmcid": rec["pmcid"], "pdf_md5": rec.get("md5"), "url": rec.get("url")}, r.get("all", []))
                 s = r["stats"]
                 for k in SUM_KEYS:
                     st[k] = st.get(k, 0) + s.get(k, 0)
@@ -295,6 +303,9 @@ def parse_unit(task: tuple) -> dict:
         failed = [r for r in recs if r["status"].startswith(("fetch_error", "http_5"))]
         if len(failed) > len(ids) // 2:                 # network down: no .done, so a rerun retries the unit
             st["error"] = f"{len(failed)}/{len(ids)} downloads failed, e.g. {failed[0]['status']}"
+        if values_dir and "error" not in st:
+            value_store.write(Path(values_dir) / f"{name}.parquet", value_rows)
+            st["values_saved"] = len(value_rows)
     except Exception as e:  # noqa: BLE001
         st["error"] = f"{type(e).__name__}: {e}"
         st["traceback"] = traceback.format_exc()
@@ -308,10 +319,11 @@ def run(out_dir: Path, fraction: float = 0.01, pmcids: set[str] | None = None, j
         index_dir: Path | None = None, margin: float = MARGIN, gpu: bool = True, nice: int = 10,
         mirror: Path = MIRROR, spool: Path = SPOOL, timeout: int = FILE_TIMEOUT,
         unit_articles: int = UNIT_ARTICLES, metadata: str = "auto", fetch_threads: int = FETCH_THREADS,
-        log=print) -> dict:
+        save_values: bool = True, log=print) -> dict:
     """`mirror` supplies the article list (its bucket inventory). `metadata` says where each article's
     record with its PDF link is read: 'auto' (the mirror, the bucket while the mirror disk is slow),
-    'mirror' (always the mirror first) or 'bucket'."""
+    'mirror' (always the mirror first) or 'bucket'. `save_values` writes every extracted sequence to
+    <out>/values/<unit>.parquet (see value_store) for data-reuse scans."""
     if metadata not in ("auto", "bucket", "mirror"):
         raise ValueError(f"metadata must be 'auto', 'bucket' or 'mirror', not {metadata!r}")
     out_dir = Path(out_dir)
@@ -323,11 +335,12 @@ def run(out_dir: Path, fraction: float = 0.01, pmcids: set[str] | None = None, j
     for i in range(0, len(ids), unit_articles):
         name = f"u{i // unit_articles:06d}"
         units.append((name, (name, ids[i:i + unit_articles], "" if metadata == "bucket" else str(mirror),
-                             str(spool), timeout, fetch_threads, metadata == "auto")))
+                             str(spool), timeout, fetch_threads, metadata == "auto",
+                             str(out_dir.resolve() / VALUES) if save_values else "")))
     info = {"corpus": "pmc-oa-opendata PDFs (vector plot markers)", "source": "pmc pdfs",
             "mirror": str(mirror), "fraction": None if pmcids else fraction, "n_articles": len(ids),
             "unit_articles": unit_articles, "file_timeout": timeout, "metadata": metadata,
-            "fetch_threads": fetch_threads}
+            "fetch_threads": fetch_threads, "save_values": save_values}
     keep = out_dir / HIT_PDFS
     keep.mkdir(parents=True, exist_ok=True)
 

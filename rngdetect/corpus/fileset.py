@@ -95,14 +95,18 @@ def _listed_with_sizes(out_dir: Path, roots: list[Path], exts: set[str] | None) 
 
 
 def parse_file(task: tuple) -> dict:
-    """Sequences of one file worth matching, with their GPU query preparations (a CPU worker)."""
-    name, paper, path, max_rows, timeout = task
+    """Sequences of one file worth matching, with their GPU query preparations (a CPU worker). With a
+    sixth task element true, the result also has "all": every extracted sequence (full values,
+    provenance, calibration, whether it was matched), for saving (`pmc_pdfs` values files)."""
+    name, paper, path, max_rows, timeout, *rest = task
+    keep_all = bool(rest[0]) if rest else False
     index = _W["index"]
     t0 = time.time()
     f = Path(path)
     st = {"shard": name, "paper": paper, "file": str(f), "articles": 1, "files": 0, "bytes": 0, "sequences": 0,
           "eligible": 0, "coarse": 0, "by_kind": {}, "errors": []}
     seqs: list[tuple] = []
+    all_seqs: list[dict] = []
     try:
         size = f.stat().st_size
         st["bytes"] = size
@@ -117,6 +121,12 @@ def parse_file(task: tuple) -> dict:
             n_rows = n_values = 0
             for s in sorted(found, key=lambda q: q.provenance.axis == "row"):          # columns first
                 st["sequences"] += 1
+                if keep_all:
+                    cal = s.calibration
+                    all_seqs.append({"values": s.values, "precision": s.precision,
+                                     "provenance": s.provenance.to_dict(), "role_hint": s.role_hint,
+                                     "calibration": None if cal is None else [cal.a, cal.b],
+                                     "covariate_label": s.covariate_label, "matched": False})
                 kind = s.provenance.source_kind
                 st["by_kind"][kind] = st["by_kind"].get(kind, 0) + 1
                 if s.provenance.axis == "row":
@@ -140,6 +150,8 @@ def parse_file(task: tuple) -> dict:
                     continue
                 st["eligible"] += 1
                 st["coarse"] += prep[2]
+                if keep_all:
+                    all_seqs[-1]["matched"] = True
                 prov = s.provenance.to_dict()
                 ex = dict(prov.get("extra") or {})
                 ex.update({"pmcid": paper, "paper": paper, "file": str(f), "role_hint": s.role_hint,
@@ -151,7 +163,10 @@ def parse_file(task: tuple) -> dict:
         st["error"] = f"{type(e).__name__}: {e}"
         st["traceback"] = traceback.format_exc()
     st["parse_seconds"] = round(time.time() - t0, 2)
-    return {"shard": name, "stats": st, "seqs": seqs}
+    out = {"shard": name, "stats": st, "seqs": seqs}
+    if keep_all:
+        out["all"] = all_seqs
+    return out
 
 
 def run(out_dir: Path, roots: list[Path], jobs: int | None = None, index_dir: Path | None = None,
