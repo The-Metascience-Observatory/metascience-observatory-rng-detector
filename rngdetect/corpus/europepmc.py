@@ -159,7 +159,8 @@ def _hit_record(hit, seq, shard: str) -> dict:
     d["context"] = {"pmcid": ex.get("pmcid"), "shard": shard, "table_id": ex.get("table_id"),
                     "table_label": ex.get("table_label"), "caption": ex.get("caption"),
                     "col": ex.get("col"), "row": ex.get("row"), "part": ex.get("part"), "rows": ex.get("rows")}
-    for k in ("file", "sheet", "cells", "paper", "pdf_md5", "artefact"):   # sheets, file sets, PDFs (corpus/pmc_pdfs.py)
+    for k in ("file", "sheet", "cells", "paper", "pdf_md5", "artefact",   # sheets, file sets, PDFs (corpus/pmc_pdfs.py)
+              "arxiv_id", "sha256", "env", "line", "plot_kind"):           # arXiv source (corpus/arxiv_src.py)
         if ex.get(k) is not None:
             d["context"][k] = ex[k]
     return d

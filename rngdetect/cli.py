@@ -210,6 +210,17 @@ def cmd_fileset(a):
     print(json.dumps(tot))
 
 
+def cmd_arxiv_src(a):
+    from .corpus import arxiv_src
+    shards = a.shards.split(",") if a.shards else None
+    if a.shard_list:
+        shards = [l.strip() for l in Path(a.shard_list).read_text().split() if l.strip()]
+    tot = _corpus_run(a, lambda: arxiv_src.run(Path(a.out), Path(a.corpus), shards, jobs=a.jobs, index_dir=a.index,
+                       margin=a.margin_bits, gpu=not a.cpu, nice=a.nice, max_papers=a.max_papers,
+                       timeout=a.file_timeout))
+    print(json.dumps(tot))
+
+
 def cmd_review_tables(a):
     from .corpus.europepmc import DEFAULT_CORPUS
     from .report.table_review import build, write_html
@@ -386,6 +397,22 @@ def main(argv=None):
     fs.add_argument("--max-bytes", type=int, default=None,
                     help="only files smaller than this (run big files with fewer --jobs: parse memory grows with size)")
     fs.set_defaults(fn=cmd_fileset)
+    from .corpus import arxiv_src
+    ax = sub.add_parser("arxiv-src", help="arXiv stage A: TeX tables, plotted numbers in the TeX and data files of "
+                                          "the arXiv source packages (local HF Parquet shards; GPU)")
+    ax.add_argument("--out", required=True)
+    ax.add_argument("--corpus", default=str(arxiv_src.DEFAULT_CORPUS), help="folder of train-*.parquet shards (read only)")
+    ax.add_argument("--shards", default=None, help="comma-separated shard numbers or names (e.g. 0,100,train-00200)")
+    ax.add_argument("--shard-list", default=None, help="file of shard numbers or names")
+    ax.add_argument("--jobs", type=int, default=None, help="CPU workers (default: half the CPUs minus 2)")
+    ax.add_argument("--nice", type=int, default=10)
+    ax.add_argument("--index", type=Path, default=None)
+    ax.add_argument("--margin-bits", type=float, default=arxiv_src.MARGIN)
+    ax.add_argument("--max-papers", type=int, default=0, help="papers per shard (0: all; for tests)")
+    ax.add_argument("--file-timeout", type=int, default=arxiv_src.FILE_TIMEOUT, help="seconds per data file")
+    ax.add_argument("--cpu", action="store_true", help="no GPU: fingerprint matching only")
+    ax.set_defaults(fn=cmd_arxiv_src)
+
     from .corpus import pmc_pdfs
     pp = sub.add_parser("pmc-pdfs", help="phase 3a: stream PMC open-access PDFs, screen their vector plot "
                                           "markers, delete each PDF after its unit (GPU)")

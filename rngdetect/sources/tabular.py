@@ -226,7 +226,7 @@ def _mat_frame(a: np.ndarray, max_rows: int | None, name: str) -> pd.DataFrame |
     keeps its columns (MATLAB fills `rand(n, k)` column by column, so a column is consecutive
     draws); arrays of 3+ dimensions are folded to (rows, everything else)."""
     a = np.asarray(a)
-    if a.dtype.kind not in "biuf" or a.size == 0:
+    if a.dtype.kind not in "biuf" or a.size == 0 or a.size > MAT_MAX_ELEMENTS:
         return None
     if a.ndim == 0:
         return None
@@ -271,15 +271,27 @@ def _read_mat(path: Path, max_rows: int | None) -> dict[str, pd.DataFrame]:
     import scipy.io
     if h5py.is_hdf5(str(path)):                                          # v7.3 = HDF5
         return _read_mat_h5(path, max_rows)
+    import warnings
     out: dict[str, pd.DataFrame] = {}
-    info = scipy.io.whosmat(str(path))
-    keep = [n for n, shape, _cls in info if int(np.prod(shape)) <= MAT_MAX_ELEMENTS]
-    if not keep:
-        return {}
-    data = scipy.io.loadmat(str(path), variable_names=keep, squeeze_me=False, mat_dtype=False)
-    for n in keep:
-        if n in data:
-            _mat_walk(n, data[n], out, max_rows)
+    try:
+        info = scipy.io.whosmat(str(path))
+    except TypeError:
+        # whosmat cannot size MATLAB objects (table, datetime, ... stored as opaque "subsystem" data):
+        # scipy raises "'NoneType' object is not iterable". loadmat still reads the file; the variables
+        # are then size-checked one by one (_mat_frame) instead of before loading.
+        info = None
+    if info is not None:
+        keep = [n for n, shape, _cls in info if int(np.prod(shape)) <= MAT_MAX_ELEMENTS]
+        if not keep:
+            return {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")              # "Duplicate variable name 'None'" from opaque objects
+        data = scipy.io.loadmat(str(path), variable_names=keep if info is not None else None,
+                                squeeze_me=False, mat_dtype=False)
+    for n, v in data.items():
+        if n.startswith("__") or type(v).__name__ == "MatlabOpaque":
+            continue
+        _mat_walk(n, v, out, max_rows)
     return out
 
 
@@ -382,10 +394,12 @@ ROWS_SKIPPED: list[tuple[str, int]] = []      # (file, row sequences not read) s
 
 
 def extract(path: str | Path, max_rows: int | None = None, raise_errors: bool = False,
-            engine: str | None = None, max_row_seqs: int | None = None) -> list[Sequence]:
+            engine: str | None = None, max_row_seqs: int | None = None,
+            row_major: bool = False) -> list[Sequence]:
     """`engine` forces the workbook reader (e.g. "calamine" after openpyxl crashed on the file).
     `max_row_seqs` caps the row sequences of the file (columns are never capped); what is left out is
-    recorded in ROWS_SKIPPED."""
+    recorded in ROWS_SKIPPED. `row_major` adds blocks of adjacent columns read row by row (axis
+    'row-major', sources/interleave.py): a NumPy matrix filled with draws row by row."""
     path = Path(path)
     n_rows = n_rows_skipped = 0
     try:
@@ -428,6 +442,14 @@ def extract(path: str | Path, max_rows: int | None = None, raise_errors: bool = 
                     s = _sequence(row, "row", str(path), sheet, label, f"row {i + 1}")
                     if s is not None:
                         out.append(s)
+        if row_major:
+            from .interleave import blocks
+            for a, b, i0, vals in blocks(num):
+                head = [str(names[j]) if names is not None else f"col {j + 1}" for j in (a, b)]
+                s = _sequence(vals, "row-major", str(path), sheet, f"{head[0]} .. {head[1]} row-major",
+                              f"cols {a + 1}-{b + 1} row-major from row {i0 + 1}")
+                if s is not None:
+                    out.append(s)
     if n_rows_skipped:
         ROWS_SKIPPED.append((str(path), n_rows_skipped))
     return out
