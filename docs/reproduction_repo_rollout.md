@@ -12,8 +12,7 @@ on 2026-11-13.
   - the prompt changes of item 1 are in `prompts/reproduction_repo_agent.md`;
   - `scripts/check_repo.py` exists (item 2; what it checks is listed there as it now is);
   - `scripts/triage_extract.py` and `prompts/triage_agent.md` cover the triage-only pass of Stage 1.
-- **Not written:** the driver `scripts/run_repo_agents.py` (item 3) and its `runs/repo_queue.csv`
-  and `runs/repo_rollout.csv`. Agents have been started by hand.
+- **Written since (2026-12):** the driver `scripts/run_repo_agents.py` (item 3).
 - The "Where things stand" numbers below (191 folders, 9 repos) are those of 2026-11-12.
 
 ## Where things stand

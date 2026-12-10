@@ -8,7 +8,7 @@ The 1% pilot (93,450 articles) started 2026-11-16 beside the archive screen: uni
 
 **As built (2026-11-19).** The design below is the plan as written; where the code differs, the code is right:
 - The command is `rngdetect pmc-pdfs --out RUN_DIR [--fraction F | --pmcids FILE] [--jobs N] [--fetch-threads M]`
-  (README, "Supplementary spreadsheets, file sets and article PDFs"). There is no `--fetchers`, `--spool-gb`
+  (`corpus_runs.md`). There is no `--fetchers`, `--spool-gb`
   or `--sample`.
 - The article list comes from the mirror's bucket inventory (`_inventory/<date>/*.csv.gz`), not from a walk of
   `metadata.json` files. Each article's record is read when its unit runs (`--metadata auto|mirror|bucket`).

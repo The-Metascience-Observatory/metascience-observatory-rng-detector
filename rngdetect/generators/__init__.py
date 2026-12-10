@@ -2,7 +2,7 @@
 
 A *stream* is the sequence of standard draws (N(0,1) or U[0,1)) a generator emits after
 seeding, for one distribution family and one parity alignment. Every block of normal or
-uniform draws a program makes is a contiguous window of one of these streams (see README),
+uniform draws a program makes is a contiguous window of one of these streams (see docs/method.md),
 so the index only needs these streams, not every possible program.
 """
 

@@ -15,8 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from europePMC_screening_system.screen import iter_articles  # noqa: E402
+from rngdetect.corpus.europepmc import iter_articles
 
 
 def article(pmcid, header, rows, label="Table 2"):

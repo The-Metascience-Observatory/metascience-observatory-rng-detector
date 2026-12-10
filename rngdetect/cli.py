@@ -1,6 +1,7 @@
 """rngdetect: find values that are the output of a seeded random-number generator.
 
-See README.md for what each command does, the one-off index build and the generator exports."""
+See README.md for the commands and the one-off index build, and docs/ for the generator exports,
+corpus screens and exports."""
 
 from __future__ import annotations
 

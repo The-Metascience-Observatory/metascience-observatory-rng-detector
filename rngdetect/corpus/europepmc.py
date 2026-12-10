@@ -27,12 +27,13 @@ on tables: it costs ~25x more per sequence and table columns rarely carry a fitt
 
 from __future__ import annotations
 
+import gzip
 import json
 import multiprocessing as mp
 import os
-import sys
 import time
 import traceback
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
@@ -67,12 +68,28 @@ def _is_device_fault(e: BaseException) -> bool:
     return "AcceleratorError" in t or "CUDA error" in t or "cudaError" in t
 
 
-def _iter_articles(path: Path):
-    here = Path(__file__).resolve().parents[3]
-    if str(here) not in sys.path:
-        sys.path.insert(0, str(here))
-    from europePMC_screening_system.screen import iter_articles
-    return iter_articles(path)
+def iter_articles(path: Path):
+    """Yield each top-level <article> element of a shard (.xml or .xml.gz), streaming. The element is
+    cleared when the generator advances, so use or copy it first."""
+    def local(tag: str) -> str:
+        return tag.rsplit("}", 1)[-1]
+
+    opener = gzip.open if path.suffix == ".gz" else open
+    with opener(path, "rb") as stream:
+        stack = []
+        for event, node in ET.iterparse(stream, events=("start", "end")):
+            if event == "start":
+                stack.append(node)
+                continue
+            if local(node.tag) == "article" and not any(local(p.tag) == "article" for p in stack[:-1]):
+                yield node
+                if len(stack) > 1:
+                    stack[-2].remove(node)
+                node.clear()
+            stack.pop()
+
+
+_iter_articles = iter_articles
 
 
 # Prefixes the dump uses; registered so a serialised article keeps `xlink:href`
@@ -98,7 +115,6 @@ def extract_articles(shard_path: Path, pmcids) -> dict[str, bytes]:
     the source that a reviewer should see in the file, not something to hide in the copy. The
     whole shard is streamed once (`iter_articles` clears each article after it is yielded), so
     the serialisation happens inside the loop."""
-    import xml.etree.ElementTree as ET
     from ..sources.jats_tables import _ids
     for prefix, uri in _XML_PREFIXES.items():
         ET.register_namespace(prefix, uri)

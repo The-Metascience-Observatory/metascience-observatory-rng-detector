@@ -7,3 +7,5 @@ benchmark/out/
 .claude/settings.local.json
 scripts/*.bin
 scripts/manifest.txt
+literature/
+research_notes/

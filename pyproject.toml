@@ -7,7 +7,7 @@ name = "rngdetect"
 version = "0.2.0"
 description = "Screen figures and spreadsheets for values that reproduce fixed-seed random-number generator output"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = { text = "Apache-2.0" }
 dependencies = [
     "numpy>=1.24",
     "scipy>=1.10",
@@ -26,9 +26,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7", "matplotlib>=3.7"]
+dev = ["pytest>=7", "matplotlib>=3.7", "duckdb>=1.0", "pyarrow>=14"]   # the last two: corpus-runner tests
 ocr = ["pytesseract>=0.3"]      # plus the tesseract binary; rejects text glyphs in raster figures
 gpu = ["torch>=2.1", "triton>=3.0"]      # triton: the fused scan of the corpus runners
+corpus = ["duckdb>=1.0", "pyarrow>=14"]   # duckdb: arxiv-src shard reader, reuse scan; pyarrow: pmc-pdfs saved sequences
 workbench = ["jsonschema>=4"]             # export-workbench / replay-kits, with the forensic-metascience toolkit on PYTHONPATH
 
 [project.scripts]

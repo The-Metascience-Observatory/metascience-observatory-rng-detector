@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use rngdetect, please cite it as below."
+title: "rngdetect: screening figures, tables and data files for seeded random-number generator output"
+type: software
+authors:
+  - family-names: Elton
+    given-names: Dan
+  - name: "Metascience Observatory"
+repository-code: "https://github.com/The-Metascience-Observatory/metascience-observatory-rng-detector"
+license: Apache-2.0
+version: 0.2.0
+date-released: 2026-12-08
