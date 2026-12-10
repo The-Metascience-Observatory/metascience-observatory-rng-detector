@@ -658,8 +658,26 @@ def build_document(paper_dir: Path, results: list[dict]) -> tuple[dict, dict]:
                     "inventory": r.get("inventory"), "n_hits_all_tiers": len(r.get("hits") or [])}
                    for r in results],
         "n_findings": len(rows), "n_tier3_not_filed": n_tier3,
+        "tools": screening_tools(results),
     }
     return doc, meta
+
+
+def screening_tools(results: list[dict]) -> list[dict]:
+    """`tool-stamp/1` of the code that SCREENED these files (each result's `provenance.tool`),
+    not of the exporter. Files screened by different code give one entry each; results from
+    before the stamp give the version they recorded and nothing else."""
+    out, seen = [], set()
+    for r in results:
+        p = r.get("provenance") or {}
+        t = p.get("tool") or {"schema": "tool-stamp/1", "tool": "rngdetect",
+                              "version": p.get("rngdetect_version"), "git_commit": None,
+                              "git_dirty": "unknown", "code_sha256": None}
+        key = (t.get("version"), t.get("git_commit"), t.get("code_sha256"))
+        if key not in seen:
+            seen.add(key)
+            out.append({"role": "detector", **t})
+    return out
 
 
 def validate_document(doc: dict) -> None:

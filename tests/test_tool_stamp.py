@@ -54,3 +54,15 @@ def test_one_version():
     from pathlib import Path
     text = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text()
     assert re.search(r'^version\s*=\s*"([^"]+)"', text, re.M).group(1) == __version__
+
+
+def test_export_records_the_screening_code_not_the_exporter():
+    from rngdetect.report.workbench import screening_tools
+    new = {"schema": "tool-stamp/1", "tool": "rngdetect", "version": "0.2.0", "git_commit": "a" * 40,
+           "git_dirty": False, "code_sha256": "b" * 64}
+    results = [{"provenance": {"tool": new}}, {"provenance": {"tool": new}},
+               {"provenance": {"rngdetect_version": "0.1.0", "code_sha256": "c" * 16}}]
+    out = screening_tools(results)
+    assert out[0] == {"role": "detector", **new}
+    assert out[1]["version"] == "0.1.0" and out[1]["git_commit"] is None and out[1]["code_sha256"] is None
+    assert len(out) == 2
