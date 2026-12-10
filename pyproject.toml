@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rngdetect"
-version = "0.1.0"
+version = "0.2.0"
 description = "Screen figures and spreadsheets for values that reproduce fixed-seed random-number generator output"
 requires-python = ">=3.10"
 license = { text = "MIT" }
