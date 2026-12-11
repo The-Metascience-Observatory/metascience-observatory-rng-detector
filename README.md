@@ -57,7 +57,9 @@ rngdetect verify runs/paper/<file>.<hash>.json --table
   (`--pull-supplementary`) and linked datasets. For papers that are not open access but your library
   subscribes to, run `fetchpdf fetchcookies` first. See the [fetchpdf README](https://github.com/The-Metascience-Observatory/fetchpdf#readme).
 - **To download and run on many papers at once:** give fetchpdf a CSV with a `DOI` column in place of the DOI, and
-  screen the project folder: `rngdetect screen papers/my_project --out runs/batch`.
+  screen the project folder: `rngdetect screen papers/my_project --out runs/batch --margin-bits auto`. With
+  `auto`, the margin becomes 10 + log2(number of sequences) over the whole set, so a large set does
+  not collect chance hits; weaker hits are kept aside in each result's `hits_below_margin`.
 
 ### Review the hits in the webapp
 
@@ -241,11 +243,11 @@ Options of `screen`:
 
 | option | effect |
 |---|---|
-| `--gpu` | propose candidates on a CUDA GPU (about 10 times faster on the test files); every candidate is still verified on the CPU, and both backends return the same hits. Each worker holds about 2 GB of GPU memory, so use few `--jobs` |
+| `--gpu` | propose candidates on a CUDA GPU (about 10 times faster on the test files); every candidate is still verified on the CPU, and both backends return the same hits. Without a usable CUDA device it warns and runs on the CPU. Each worker holds about 2 GB of GPU memory, so use few `--jobs` |
 | `--deep` | run the order-free, rounded-column, trend and paired passes at every indexed seed, not only the 32 most common. Slow without `--gpu` |
 | `--index DIR` | screen against another index |
 | `--matchers LIST` | choose passes: `ordered`, `sorted`, `trend`, `paired` (default: all four with `--gpu`, the first three without) |
-| `--margin-bits N` | the evidence margin (default 10). For a set of N sequences use 10 + log2(N) |
+| `--margin-bits N` | the evidence margin (default 10). For a set of N sequences use 10 + log2(N), or `auto` to have it worked out at the end of the run (summary in `<out>/margin.json`) |
 | `--jobs N`, `--nice N` | worker processes (default: half the CPUs) and their niceness |
 
 A file gets 600 s. On a timeout the result keeps the hits found so far and says so in `error`.

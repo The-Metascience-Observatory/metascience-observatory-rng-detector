@@ -64,24 +64,58 @@ def cmd_extract(a):
               + (" calibrated" if s.calibration else ""))
 
 
+def _margin_arg(v: str) -> float | str:
+    if v.strip().lower() == "auto":
+        return "auto"
+    try:
+        return float(v)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a number of bits or 'auto', got {v!r}") from None
+
+
+def _warn(msg: str) -> None:
+    """A warning on stderr, yellow when stderr is a terminal."""
+    if sys.stderr.isatty():
+        msg = f"\033[33m{msg}\033[0m"
+    print(msg, file=sys.stderr, flush=True)
+
+
+def _cuda_or_fallback(what: str) -> bool:
+    """True if PyTorch with CUDA is usable; otherwise warn that `what` falls back to the CPU."""
+    from .match.gpu import available
+    if available():
+        return True
+    _warn(f"warning: no CUDA device (or PyTorch with CUDA) found; {what}")
+    return False
+
+
 def cmd_screen(a):
     from .screen import screen_file, screen_paths
-    if a.gpu:
-        from .match.gpu import available
-        if not available():
-            sys.exit("--gpu requested but PyTorch with CUDA is not available")
+    if a.gpu and not _cuda_or_fallback("--gpu ignored, screening on the CPU (slower; same hits)"):
+        a.gpu = False
     if a.matchers == "auto":       # the paired scan takes ~1-2 min per raster family on the CPU, seconds on the GPU
         a.matchers = "ordered,sorted,trend,paired" if a.gpu else "ordered,sorted,trend"
         if not a.gpu:
             print("note: paired (x, y) matching for raster scatters runs with --gpu "
                   "(or add it on the CPU with --matchers ordered,sorted,trend,paired)", file=sys.stderr)
     if a.out is None:
-        if a.margin_bits is not None:
+        if a.margin_bits not in (None, "auto"):
             from .match import evidence
             evidence.set_margin(a.margin_bits)
-        for p in a.inputs:
-            res = screen_file(p, a.index, a.deep, a.gpu, tuple(a.matchers.split(",")))
-            print(json.dumps(res, indent=1 if a.verbose else None)[:20000] if a.verbose else _brief(res))
+        out = lambda res: print(json.dumps(res, indent=1 if a.verbose else None)[:20000] if a.verbose else _brief(res))
+        if a.margin_bits != "auto":
+            for p in a.inputs:
+                out(screen_file(p, a.index, a.deep, a.gpu, tuple(a.matchers.split(","))))
+            return
+        from .screen import apply_set_margin, auto_margin_bits, collect_paths
+        results = [screen_file(p, a.index, a.deep, a.gpu, tuple(a.matchers.split(",")))
+                   for p in collect_paths(a.inputs)]
+        n = sum(r.get("n_sequences") or 0 for r in results)
+        bits = auto_margin_bits(n)
+        kept, aside = apply_set_margin(results, bits)
+        for r in results:
+            out(r)
+        print(f"auto margin: {n:,} sequences -> {bits:.1f} bits; kept {kept} hits, set aside {aside}", file=sys.stderr)
     else:
         screen_paths(a.inputs, a.out, jobs=a.jobs, index_dir=a.index, deep=a.deep, nice=a.nice, gpu=a.gpu,
                      matchers=tuple(a.matchers.split(",")), margin=a.margin_bits)
@@ -152,13 +186,13 @@ def cmd_export_workbench(a):
 
 
 def _corpus_run(a, run):
-    """Run a corpus screen (`run()` returns its totals). Without --cpu it needs CUDA. A GPU fault leaves the
-    CUDA context unusable, so the command exits with GPU_FAULT_EXIT; a rerun resumes on a fresh one."""
+    """Run a corpus screen (`run()` returns its totals; it reads a.cpu when called). Without CUDA it falls
+    back to --cpu with a warning. A GPU fault leaves the CUDA context unusable, so the command exits with
+    GPU_FAULT_EXIT; a rerun resumes on a fresh one."""
     from .corpus.europepmc import GPU_FAULT_EXIT, GpuFault
-    if not a.cpu:
-        from .match.gpu import available
-        if not available():
-            sys.exit("the corpus run needs PyTorch with CUDA (or pass --cpu for fingerprint matching only)")
+    if not a.cpu and not _cuda_or_fallback(
+            "running on the CPU as with --cpu: fingerprint matching only, no coarse scan, so fewer hits"):
+        a.cpu = True
     try:
         return run()
     except GpuFault as e:
@@ -292,8 +326,9 @@ def main(argv=None):
                    help="comma-separated passes to run: ordered, sorted, trend (trend plus noise), "
                         "paired (x, y scatter points without drawing order, e.g. raster images). "
                         "auto (default): all four with --gpu, the first three without")
-    s.add_argument("--margin-bits", type=float, default=None,
-                   help="evidence margin (default 10, per sequence); for a set of N sequences use 10 + log2(N)")
+    s.add_argument("--margin-bits", type=_margin_arg, default=None,
+                   help="evidence margin in bits (default 10, per sequence), or auto: screen at 10, then keep "
+                        "only hits that clear 10 + log2(N), N = sequences in all the files screened")
     s.add_argument("-v", "--verbose", action="store_true")
     s.set_defaults(fn=cmd_screen)
 

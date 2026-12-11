@@ -356,16 +356,70 @@ def _init_worker(nice: int, margin: float | None = None) -> None:
             pass
 
 
+def auto_margin_bits(n_sequences: int) -> float:
+    """The set-wide margin: 10 + log2(N) keeps the expected chance matches over N sequences near 2^-10."""
+    import math
+    return 10.0 + math.log2(max(int(n_sequences), 1))
+
+
+def apply_set_margin(results: list[dict], bits: float) -> tuple[int, int]:
+    """Apply a set-wide margin after screening at the per-sequence one. A hit's excess_bits does not depend
+    on the margin, and a matcher accepts a hit when excess_bits >= margin (+ NATIVE_EXTRA_BITS in the
+    file-type pass), so filtering afterwards keeps exactly the hits a run at `bits` accepts, except in
+    rare cases where a weaker hit ended the search of a sequence early. Hits under the bar move to
+    `hits_below_margin`, not deleted; hits from an earlier filtering are re-judged first, so a resumed run
+    with a larger N stays right. Changes `results` in place; returns (hits kept, hits set aside)."""
+    kept = aside = 0
+    for res in results:
+        allh = list(res.get("hits") or []) + list(res.pop("hits_below_margin", None) or [])
+        need = lambda h: bits + (config.NATIVE_EXTRA_BITS if (h.get("extra") or {}).get("native_tier") else 0.0)
+        res["hits"] = sorted((h for h in allh if h["excess_bits"] >= need(h)), key=lambda h: (h["tier"], -h["n"]))
+        below = [h for h in allh if h["excess_bits"] < need(h)]
+        if below:
+            res["hits_below_margin"] = below
+        res["margin"] = {"mode": "auto", "bits": round(bits, 3)}
+        kept += len(res["hits"])
+        aside += len(below)
+    return kept, aside
+
+
+def _apply_auto_margin(paths: list[str], out_dir: Path, log=print) -> dict:
+    """Read this run's result files, set the margin from their total sequence count, rewrite them."""
+    files = [out_dir / (_safe_name(p) + ".json") for p in paths]
+    results = [(f, json.loads(f.read_text())) for f in files if f.exists()]
+    n = sum(r.get("n_sequences") or 0 for _, r in results)
+    unknown = sum(1 for _, r in results if r.get("n_sequences") is None)
+    bits = auto_margin_bits(n)
+    kept, aside = apply_set_margin([r for _, r in results], bits)
+    for f, r in results:
+        r["margin"]["n_sequences_total"] = n
+        tmp = f.with_name(f.name + ".tmp")
+        tmp.write_text(json.dumps(r))
+        tmp.replace(f)
+    summary = {"mode": "auto", "bits": round(bits, 3), "n_sequences_total": n, "n_files": len(results),
+               "files_with_unknown_count": unknown, "hits_kept": kept, "hits_below_margin": aside}
+    (out_dir / "margin.json").write_text(json.dumps(summary, indent=1))
+    log(f"auto margin: {n:,} sequences in {len(results)} files -> 10 + log2(N) = {bits:.1f} bits; "
+        f"kept {kept} hits, set aside {aside} (in each file's hits_below_margin)"
+        + (f"; {unknown} timed-out file(s) not counted" if unknown else ""))
+    return summary
+
+
 def screen_paths(inputs: list[str], out_dir: str | Path, jobs: int = 8, index_dir: Path | None = None,
                  deep: bool = False, nice: int = 10, gpu: bool = False, log=print,
-                 matchers: tuple[str, ...] = ALL_MATCHERS, margin: float | None = None) -> None:
+                 matchers: tuple[str, ...] = ALL_MATCHERS, margin: float | str | None = None) -> None:
     """`margin`: evidence margin in bits (default evidence.MARGIN_BITS = 10, per sequence). For a set
-    with N sequences, 10 + log2(N) keeps the expected chance matches over the whole set near 2^-10."""
+    with N sequences, 10 + log2(N) keeps the expected chance matches over the whole set near 2^-10;
+    "auto" screens at 10 bits and then applies 10 + log2(N) with N counted over the run's files."""
+    auto = margin == "auto"
+    if auto:
+        margin = None
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = collect_paths(inputs)
     log(f"{len(paths)} files -> {out_dir} with {jobs} workers" + (" (GPU)" if gpu else "") + (" (deep)" if deep else "")
-        + (f", margin {margin} bits" if margin is not None else ""))
+        + (f", margin {margin} bits" if margin is not None else "")
+        + (", margin auto (hits below 10 + log2(N) are set aside at the end)" if auto else ""))
     t0 = time.time()
     tasks = [(p, str(out_dir), index_dir, deep, gpu, tuple(matchers)) for p in paths]
     counts: dict[str, int] = defaultdict(int)
@@ -392,3 +446,5 @@ def screen_paths(inputs: list[str], out_dir: str | Path, jobs: int = 8, index_di
         pool.join()
     else:
         evidence.set_margin(margin_before)
+    if auto:
+        _apply_auto_margin(paths, out_dir, log=log)

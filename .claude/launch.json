@@ -31,6 +31,15 @@
         "export PATH=$HOME/.nvm/versions/node/v22.23.1/bin:$PATH && PORT=3108 METASCIENCE_NEXT_DIST=.next-figures-qa npm --prefix /home/dan/Dropbox/AAA_METASCIENCE_OBSERVATORY/AA_forensic_metascience/forensic-metascience-ai-toolkit/webapp run dev"
       ],
       "port": 3108
+    },
+    {
+      "name": "findings-preview",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "export PATH=$HOME/.nvm/versions/node/v22.23.1/bin:$PATH && cd /home/dan/Dropbox/AAA_METASCIENCE_OBSERVATORY/website/metascience-observatory-website && PORT=3212 NEXT_DEV_DIST_DIR=.next-dev-preview FINDINGS_DATA_DIR=/home/dan/Dropbox/AAA_METASCIENCE_OBSERVATORY/website/metascience-observatory-website/tmp/findings_preview npx next dev -p 3212"
+      ],
+      "port": 3212
     }
   ]
 }

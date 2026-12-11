@@ -13,7 +13,8 @@ matching, CPU verification). They are built for specific local corpora:
 
 The default corpus and mirror paths in the code are those of the machine the screens were run on, so
 pass `--corpus` or `--mirror`. All five use a CUDA GPU unless `--cpu` is given (fingerprint matching
-only, no coarse scan), and the GPU path needs the `gpu` extra (`torch`, `triton`). `arxiv-src`, the
+only, no coarse scan), and the GPU path needs the `gpu` extra (`torch`, `triton`). Without a usable
+CUDA device they print a yellow warning and run as with `--cpu`. `arxiv-src`, the
 sequences `pmc-pdfs` saves and the data-reuse scan need the `corpus` extra (`duckdb`, `pyarrow`).
 
 ## Europe PMC tables
@@ -82,7 +83,9 @@ rngdetect europepmc --out runs/europepmc_decoy --index ~/.cache/rngdetect/index_
   `scripts/mem_watchdog.sh` stops the units below 7 GB.
 - A unit's stats also carry `coarse_dropped` (coarse columns given no correlation scan because
   far too many windows passed their threshold) and `coarse_scans_cut` when either happened.
-- `--cpu` runs without the GPU: fingerprint matching only, no coarse scan. `--max-articles` and
+- `--cpu` runs without the GPU: fingerprint matching only, no coarse scan. A run started without
+  `--cpu` on a machine with no usable CUDA device falls back to this, with a warning (`run.json` then
+  says `"gpu": false`). `--max-articles` and
   `--shards` are for quick tests.
 - **Checks**:
   - `benchmark/plant_jats.py` appends synthetic articles with seeded table columns to a real
