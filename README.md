@@ -2,7 +2,7 @@
 
 *Built at the [Metascience Observatory](https://metascienceobservatory.org/). [View the Metascience Observatory's findings using this code here](https://metascienceobservatory.org/scaling-forensic-metascience/findings)*
 
-*[To support further development of this code and future work on auditing the scientific literature at scale using custom tools, please considering donating.](https://metascienceobservatory.org/#donate)
+*[To support further development of this code and future work on auditing the scientific literature at scale using custom tools, please considering donating.](https://metascienceobservatory.org/#donate)*
 
 `rngdetect` screens figures, tables and data files for values that are, point for point, the
 output of a seeded random-number generator. A hit means the numbers came from a call such as
