@@ -2,10 +2,10 @@
 
     python scripts/site_candidates.py PROJECT_DIR OUT_DIR
 
-Writes OUT_DIR/europepmc-tables-rng.json and OUT_DIR/europepmc-supplements-rng.json, one entry per
-paper that has findings of that kind, and prints why papers are not eligible. Load them with
-`metascience publish import <slug> <file>` (toolkit, publication.py); that command and the site's
-gate decide what is shown. This script reads the folders and writes only the two files.
+Writes OUT_DIR/europepmc-rng.tables.json and OUT_DIR/europepmc-rng.supplements.json, one entry per
+paper that has findings of that kind (its `source`), and prints why papers are not eligible. Load
+each with `python -m findings_publisher import europepmc-rng <file>` (the website repo's
+`publisher/`); that command and the site's gate decide what is shown. This script reads the folders and writes only the two files.
 
 A paper is eligible (`ai_eligible`) when all of these hold:
 - it is not in a group folder such as `likely_innocent/`;
@@ -27,7 +27,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rngdetect.report.workbench import _GEN_PHRASE  # noqa: E402
 from rngdetect.sources.jats_tables import fix_text  # noqa: E402
 
-SLUGS = {"table": "europepmc-tables-rng", "sheet": "europepmc-supplements-rng"}
+# One site card since 2026-12-11 (`europepmc-rng`): each list is one `source` of it, and the
+# import replaces only that source's papers. A paper with both kinds is in both lists; the card
+# has one row per paper, so the list imported last wins for it.
+SLUGS = {"table": "europepmc-rng.tables", "sheet": "europepmc-rng.supplements"}
+PROJECT = "europepmc-rng"
 BANNED = re.compile(r"fabricat|fraud|\bfake|misconduct|falsif", re.I)
 PRIVATE = re.compile(r"/home/|/media/|not pushed|local only|\bRepo\b\W", re.I)
 
@@ -149,7 +153,7 @@ def main(project: Path, out: Path) -> None:
             if repo and repo.name in public:
                 repo_url = f"https://github.com/Metascience-Observatory-Reproductions/{repo.name}"
             lists[kind].append({
-                "doi": doi, "citation": citation,
+                "doi": doi, "citation": citation, "source": slug.split(".")[1],
                 "one_line": one_line(shown) if shown else None,
                 "summary_md": summary if reason is None else None,
                 "findings": shown if reason is None else [],
