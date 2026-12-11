@@ -24,7 +24,7 @@ dots of a paper's figures were due to  `np.random.seed(42)` draws. That analysis
 
 This code runs fastest on a GPU, and is mainly optimized for GPU, not CPU. 
 
-## Quick start: how to download paper + SI/SM/data with fetchpdf and run the rngdetect code
+## Quick start: how to download papers + SI/SM/data with fetchpdf and run the rngdetect code
 
 [fetchpdf](https://github.com/The-Metascience-Observatory/fetchpdf) downloads a paper from its DOI
 or PMID together with its supplementary files (SI/SM) and linked data deposits, all into one folder.
