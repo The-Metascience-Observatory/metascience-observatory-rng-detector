@@ -14,13 +14,15 @@ paper's text, and checks them against precomputed streams of 18 generators (NumP
 
 A hit shows where the values came from. It does not show intent: simulated data is often
 disclosed, and a plot's jitter is usually seeded. Whether a paper presents generated values as
-measured ones is for a person to judge.
+measured ones is for a person to judge. We recommend asking an AI agent to review the outputs and
+let you know if any are problematic undisclosed usage. 
 
-The method generalises a [PubPeer](https://pubpeer.com) analysis of Wang et al., *Nature Biomedical
-Engineering* 2026 (doi 10.1038/s41551-026-01666-y), which showed that the "individual participant"
-dots of one figure were `np.random.seed(42)` draws. That analysis replayed one guessed program.
-`rngdetect` needs no guess: it searches every point cloud and numeric column against every indexed
-stream.
+The method generalises a [PubPeer](https://pubpeer.com) analysis which showed that the "individual participant"
+dots of a paper's figures were due to  `np.random.seed(42)` draws. That analysis replayed one guessed generator and seed.
+`rngdetect` scales this up by searching a large, but still finite set of generators and seeds. 
+[Read more about the backstory behind this code here](https://moreisdifferent.blog/p/detecting-random-number-generator) 
+
+This code runs fastest on a GPU, and is mainly optimized for GPU, not CPU. 
 
 ## Quick start: how to download paper + SI/SM/data with fetchpdf and run the rngdetect code
 
@@ -52,11 +54,10 @@ rngdetect verify runs/paper/<file>.<hash>.json --table
   and Markdown files are skipped.
 - **fetchpdf setup:** set `EMAIL=you@example.org` in a `.env.local` file or the environment
   (Unpaywall requires it). `--download-data-artifacts` includes the SI files
-  (`--pull-supplementary`). For papers your library subscribes to, run `fetchpdf fetchcookies`
-  first. See the [fetchpdf README](https://github.com/The-Metascience-Observatory/fetchpdf#readme).
-- **Many papers:** give fetchpdf a CSV with a `DOI` column in place of the DOI, and screen the
-  project folder: `rngdetect screen papers/my_project --out runs/batch`. For a large set, raise
-  `--margin-bits` to 10 + log2(number of sequences).
+  (`--pull-supplementary`) and linked datasets. For papers that are not open access but your library
+  subscribes to, run `fetchpdf fetchcookies` first. See the [fetchpdf README](https://github.com/The-Metascience-Observatory/fetchpdf#readme).
+- **To download and run on many papers at once:** give fetchpdf a CSV with a `DOI` column in place of the DOI, and
+  screen the project folder: `rngdetect screen papers/my_project --out runs/batch`.
 
 ### Review the hits in the webapp
 
