@@ -1,5 +1,7 @@
 # rngdetect
 
+*Built at the [Metascience Observatory](https://metascienceobservatory.org/). [View the Metascience Observatory's findings using this code here](https://metascienceobservatory.org/scaling-forensic-metascience/findings)*
+
 `rngdetect` screens figures, tables and data files for values that are, point for point, the
 output of a seeded random-number generator. A hit means the numbers came from a call such as
 `np.random.seed(42); np.random.normal(...)` and not from a measurement.
