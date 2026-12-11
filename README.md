@@ -22,7 +22,7 @@ dots of one figure were `np.random.seed(42)` draws. That analysis replayed one g
 `rngdetect` needs no guess: it searches every point cloud and numeric column against every indexed
 stream.
 
-## Quick start: screen a paper with fetchpdf
+## Quick start: how to download paper + SI/SM/data with fetchpdf and run the rngdetect code
 
 [fetchpdf](https://github.com/The-Metascience-Observatory/fetchpdf) downloads a paper from its DOI
 or PMID together with its supplementary files (SI/SM) and linked data deposits, all into one folder.
