@@ -31,14 +31,14 @@ or PMID together with its supplementary files (SI/SM) and linked data deposits, 
 ```bash
 pip install fetchpdf
 pip install -e .                       # this repository
-rngdetect build-index --jobs 12        # once: every generator and seed, about 12 GB
+rngdetect build-index --jobs 12        # once, about 12 GB (a 1 GB trial index: "Try it on test figures")
 
-# 1. Download the paper, its XML full text, SI/SM files and linked datasets into
-#    papers/my_project/<doi>/ (one folder per paper, one folder per project)
+# 1. Download the PDF, the XML full text, the SI/SM files and the linked datasets into
+#    papers/my_project/<doi>/ (one folder per paper, inside one folder per project)
 fetchpdf 10.1038/s41551-026-01666-y -o papers/my_project --make-subfolder \
-    --get-xml-or-html-and-pdf --pull-supplementary --download-data-artifacts
+    --get-xml-or-html-and-pdf --download-data-artifacts
 
-# 2. Screen the folder
+# 2. Screen the paper's folder
 rngdetect screen papers/my_project/10.1038--s41551-026-01666-y --out runs/paper
 
 # 3. Rank the hits, then show the generating calls for one file
@@ -46,61 +46,59 @@ rngdetect summary runs/paper
 rngdetect verify runs/paper/<file>.<hash>.json --table
 ```
 
-- **What gets screened:** the folder is walked recursively, so the paper's PDF (plot markers and
-  text tables), the JATS XML or HTML tables, the SI spreadsheets, Word files, statistics files and
-  archives, and the deposits under `<doi>_data_artifacts/` are all read. fetchpdf's `.json`
-  manifests and Markdown files are skipped.
+- **What gets screened:** every supported file in the folder and its subfolders: the PDF (plot
+  markers and text tables), the XML or HTML tables, the SI spreadsheets, Word files, statistics
+  files and archives, and the deposits under `<doi>_data_artifacts/`. fetchpdf's `.json` manifests
+  and Markdown files are skipped.
 - **fetchpdf setup:** set `EMAIL=you@example.org` in a `.env.local` file or the environment
-  (Unpaywall requires it). For papers your library subscribes to, run `fetchpdf fetchcookies`
-  first; for SI the publisher APIs miss, add `--fetch-everything`. See the
-  [fetchpdf README](https://github.com/The-Metascience-Observatory/fetchpdf#readme).
-- **Many papers:** give fetchpdf a CSV with a `DOI` column (`fetchpdf papers.csv -o papers/my_project
-  --make-subfolder ... -w 4`), then screen the project folder with
-  `rngdetect screen papers/my_project --out runs/batch --jobs 16`. Raise `--margin-bits` to 10 + log2(number
-  of sequences) for a large set, or use `rngdetect fileset` ([docs/corpus_runs.md](docs/corpus_runs.md)).
+  (Unpaywall requires it). `--download-data-artifacts` includes the SI files
+  (`--pull-supplementary`). For papers your library subscribes to, run `fetchpdf fetchcookies`
+  first. See the [fetchpdf README](https://github.com/The-Metascience-Observatory/fetchpdf#readme).
+- **Many papers:** give fetchpdf a CSV with a `DOI` column in place of the DOI, and screen the
+  project folder: `rngdetect screen papers/my_project --out runs/batch`. For a large set, raise
+  `--margin-bits` to 10 + log2(number of sequences).
 
 ### Review the hits in the webapp
 
-The rapid-review workbench of the
+The workbench of the
 [forensic-metascience-ai-toolkit](https://github.com/The-Metascience-Observatory/forensic-metascience-ai-toolkit)
-shows each hit beside the paper's PDF, with the evidence, the replay snippet and a decision to
-record. It needs a clone of the toolkit, its local findings database and Node.js 20.9 or newer.
+shows each hit beside the paper, with its evidence and a decision to record. It needs the toolkit
+(free for noncommercial use), PostgreSQL for the toolkit's findings database, and Node.js 20.9 or
+later.
 
 ```bash
-# Once: install the toolkit and set up its database
-TK=$HOME/forensic-metascience-ai-toolkit
+# Once: install the toolkit in the same Python environment, and set up its database
+TK=~/forensic-metascience-ai-toolkit
 git clone https://github.com/The-Metascience-Observatory/forensic-metascience-ai-toolkit $TK
-pip install -e $TK && metascience db-setup
-PY=$(metascience python)               # the interpreter the toolkit runs under
+pip install -e $TK jsonschema          # a large install: it pulls docling and PyTorch
+metascience db-setup                   # asks a few questions; needs PostgreSQL
 
 # 4. Write the run into the paper folders (<paper>/forensic_review_rng/) and push it to the database
-metascience fetch-metadata --project-dir papers/my_project    # metadata.json: title, authors, journal
-$PY -m pip install jsonschema           # the export validates against the findings schema
-PYTHONPATH=$TK/src:. $PY -m rngdetect.cli export-workbench runs/paper papers/my_project --push
+metascience fetch-metadata --project-dir papers/my_project    # optional: titles, authors, journal
+rngdetect export-workbench runs/paper papers/my_project --push
 
 # 5. Start the webapp
-cd $TK && $PY -m forensic_metascience_ai_toolkit.workbench.service --migrate
-cd webapp && npm install && npm run dev                        # http://localhost:3100
+python -m forensic_metascience_ai_toolkit.workbench.service --migrate
+cd $TK/webapp && npm install && npm run dev                    # http://localhost:3100
 ```
 
-In the webapp:
+Then, in the browser:
 
-1. Set the papers root to the folder that holds the project (`papers/` here) and click
-   **Set root and scan**, so the PDF or XML can be shown. Set your name in the header.
-2. Open `/project/my_project/detector/rng_track`: every hit of the project, strongest first (tier,
-   then excess bits). Filter by `undecided` or `decided`.
-3. Click a row. The paper page opens at the page of that hit, with the PDF region (or table
-   cells) highlighted, and shows the generator, seed, stream position, tier, evidence, the
-   observed values beside the generated ones, and the replay snippet.
+1. On the home page, enter the absolute path of `papers/` as the papers root and click **Set root
+   and scan**. If the webapp already has a papers root, add `papers/my_project` under **Local
+   files** instead. Set your name in the header.
+2. Open `http://localhost:3100/project/my_project/rng`. It lists every hit of the project,
+   strongest first. A new run can take 30 s to appear.
+3. Click a hit. The paper opens with the matched region or table cells highlighted, and the hit
+   shows its generator, seed, stream position, the observed values beside the generated ones, and
+   the replay snippet.
 4. Record a decision: true issue, disclosed or legitimate simulation, legitimate random algorithm,
-   parse artefact, or unsure. Decisions are stored locally and synced to the shared database;
-   nothing is published. Mark the paper reviewed with its own button when you are done.
+   parse artefact, or unsure. Nothing is published from the webapp.
 
-Every RNG row is quarantined (severity 3 for tier 1, 2 for tier 2): a match shows the values came
-from a seeded generator, not that the paper misrepresents them. The rng run is a component run,
-shown beside any full toolkit review of the paper, never in place of it. The toolkit has its own
-license (free for noncommercial use). More: [docs/review_and_export.md](docs/review_and_export.md#viewing-findings-in-the-workbench)
-and the webapp's [README](https://github.com/The-Metascience-Observatory/forensic-metascience-ai-toolkit/blob/main/webapp/README.md#rng-findings-and-other-detector-tracks).
+If the toolkit is installed in a different Python environment, run step 4's export with that
+interpreter: `PYTHONPATH=$TK/src:. $(metascience python) -m rngdetect.cli export-workbench ...`.
+Details: [docs/review_and_export.md](docs/review_and_export.md#viewing-findings-in-the-workbench)
+and the [webapp README](https://github.com/The-Metascience-Observatory/forensic-metascience-ai-toolkit/blob/main/webapp/README.md#rng-findings-and-other-detector-tracks).
 
 ## Install
 
