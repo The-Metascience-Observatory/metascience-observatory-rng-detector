@@ -103,7 +103,10 @@ Repo folder (create it; all your files go here): `{REPO}`
      numbers that NumPy's random generator produces after `seed(42)`, rounded to one decimal."
    - `Generator and seed:`, `Stream positions:`, `Independent values counted:` (from the scorer),
      `Fitted constants:`, `Derived values:`, `Not reproduced:` (every column, row or gap you
-     could not explain), `Authors' code and data:` (step 3), `Verdict:` (the word in
+     could not explain), `Alternative checked:` (when `claims.csv` has `not_counted` rows or
+     `Verdict: borderline`, record at least one innocent or parsing explanation tested as
+     `<hypothesis> -> <ruled out | supported | open> (<quote, file, or check>)`),
+     `Authors' code and data:` (step 3), `Verdict:` (the word in
      `rng_triage.md`; if you now think it is wrong, say which word and why, but do not edit the
      note).
 
