@@ -203,8 +203,15 @@ def one(paper: Path, a, blind: bool) -> None:
             if rc == 75:
                 return record(out, {**row, "stage": "E", "status": "usage limit"})
         try:
+            from rngdetect.report import stage_audit
             chk = json.loads((scratch / "check.json").read_text())
-            record(out, {**row, "stage": "E", "status": chk.get("verdict", "?"), "detail": str(chk.get("notes", ""))[:300]})
+            audit_errs = stage_audit.validate_check_json(chk)
+            if audit_errs:
+                record(out, {**row, "stage": "E", "status": "incomplete",
+                             "detail": "; ".join(audit_errs)[:300]})
+            else:
+                record(out, {**row, "stage": "E", "status": chk.get("verdict", "?"),
+                             "detail": str(chk.get("notes", ""))[:300]})
         except (OSError, ValueError):
             record(out, {**row, "stage": "E", "status": "failed", "detail": "no check.json"})
 

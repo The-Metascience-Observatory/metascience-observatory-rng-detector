@@ -96,6 +96,10 @@ for R in repos:
     check("federal funder" not in readme.lower(), "no 'federal funder' wording")
     check("prepared with AI assistance (" in readme, "About text with the AI-assistance line")
     check(not re.search(r"\b(fabricat\w*|fraud\w*|fake\w*|misconduct)\b", readme, re.I), "no loaded words")
+    from rngdetect.report import stage_audit as _stage_audit
+    _cues = _stage_audit.find_process_cues(readme)
+    check(not _cues, "no revision/process-leakage cues in README"
+          + (": " + ", ".join(f"L{ln} '{m}'" for ln, m in _cues[:4]) if _cues else ""), "warn")
     check("<!-- rngdetect-kit:start -->" in readme and (R / "rngdetect_replay_kit").is_dir(),
           "replay kit backfilled (scripts/backfill_repo_kits.py --paper)")
     # "How to reproduce" (Dan, 2026-12-12): numbered steps from finding the published cells to a
