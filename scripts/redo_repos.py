@@ -174,7 +174,9 @@ def one(paper: Path, a, blind: bool) -> None:
             if not (repo / ".gitignore").exists():
                 (repo / ".gitignore").write_text(GITIGNORE)
             msg = "Reproduction repo, rebuilt in stages" if attempt == 1 else "README: QA gate fixes"
-            steps = [(["git", "init", "-q", "-b", "main"], repo)] if not (repo / ".git").exists() else []
+            steps = ([(["git", "init", "-q", "-b", "main"], repo),
+                      (["git", "config", "core.hooksPath", str(HERE / ".githooks")], repo)]
+                     if not (repo / ".git").exists() else [])
             steps += [([D.PY, "scripts/backfill_repo_kits.py", str(work.parent), "--paper", str(work)], HERE),
                       (["git", "add", "-A"], repo),      # add_important edits tracked READMEs only
                       ([D.PY, "scripts/add_important.py", str(repo)], HERE),
