@@ -58,3 +58,25 @@ def test_gpu_rejects_real_data(small_index_dir):
         assert match_sorted(seq(rng.normal(0, 1, 30), 1e-5), ix, backend=be) == []
         assert match_ordered(seq(np.round(rng.normal(0.8, 0.05, 40), 2), 0.005), ix,
                              coarse_streams=np.arange(ix.n_streams), backend=be) == []
+
+
+def test_gpu_prefix_lookup_matches_cpu(small_index_dir, monkeypatch):
+    """A lookup over lookup.PATHOLOGICAL entries is shortened to a prefix alike on the GPU and the CPU."""
+    from rngdetect.generators import SPEC_BY_NAME, generate
+    from rngdetect.index import gpu_lookup, lookup
+    ix = StreamIndex(small_index_dir)
+    stream = generate(SPEC_BY_NAME["numpy_legacy:uniform"], 42, 8000)
+    long_col = np.round(stream[10:4010] * 1000)
+    short_col = np.round(stream[100:160] * 1000)
+    qlo, qhi, _, _ = lookup.key_ranges(long_col, 0.5)
+    limit = sum(int((np.searchsorted(k, qhi, "right") - np.searchsorted(k, qlo, "left")).clip(0).sum())
+                for k, _, _ in ix.shards) // 5
+    monkeypatch.setattr(lookup, "PATHOLOGICAL", limit)
+    monkeypatch.setattr(gpu_lookup, "PATHOLOGICAL", limit)
+    fp = gpu_lookup.GpuFingerprints(ix)
+    got = fp.query_batch([gpu_lookup.prepare(c, 0.5) for c in (long_col, short_col)])
+    for col, g in zip((long_col, short_col), got):
+        cpu = [(c.support, c.stream_id, c.offset) for c in ix.query(col, 0.5)]
+        assert g == sorted(cpu, key=lambda x: (-x[0], x[1] * 16000 + x[2]))[:60]
+    assert ix.seed(got[0][0][1]) == 42 and got[0][0][2] == 10
+    assert fp.prefix_lookups == 1 and ix.prefix_lookups == 1

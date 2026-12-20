@@ -444,6 +444,8 @@ def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: s
                 if gpu_dead:
                     continue              # not screened: no .done, the restarted run resumes it
                 tg = time.time()
+                looked = [o for o in (index, fp) if hasattr(o, "lookups_given_up")]
+                n_pre = [(o.prefix_lookups, o.lookups_given_up) for o in looked]
                 if "error" in st or not res["seqs"]:
                     fp_c = corr_c = [[] for _ in res["seqs"]]
                 elif gpu and shard in cpu_only:
@@ -477,6 +479,13 @@ def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: s
                         st["error"] = f"gpu: {type(e).__name__}: {e}"
                         st["traceback"] = traceback.format_exc()
                         fp_c = corr_c = [[] for _ in res["seqs"]]
+                # sequences whose fingerprint lookup covered too many index entries (long columns of
+                # 3- or 4-digit values, degenerate spacing): looked up on a prefix, or not at all
+                for o, (n_p, n_g) in zip(looked, n_pre):
+                    if o.prefix_lookups > n_p:
+                        st["lookup_prefix"] = st.get("lookup_prefix", 0) + o.prefix_lookups - n_p
+                    if o.lookups_given_up > n_g:
+                        st["lookup_given_up"] = st.get("lookup_given_up", 0) + o.lookups_given_up - n_g
                 gs = round(time.time() - tg, 2)
                 verifying[shard] = (pool.apply_async(verify_shard, ((shard, res["seqs"], fp_c, corr_c),)), st, gs)
             for shard in [s for s, v in verifying.items() if v[0].ready()]:

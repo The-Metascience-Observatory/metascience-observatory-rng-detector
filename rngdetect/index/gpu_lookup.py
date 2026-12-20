@@ -14,10 +14,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .. import config
-from .lookup import key_ranges
-
-PATHOLOGICAL = 5_000_000      # as StreamIndex.query: give up stage A for a sequence with more matches
+from .lookup import PATHOLOGICAL, default_min_support, key_ranges, shrink_prefix
 
 
 def prepare_fraction(values: np.ndarray, precision: float, min_support: int | None = None):
@@ -26,7 +23,7 @@ def prepare_fraction(values: np.ndarray, precision: float, min_support: int | No
     if qlo is None:
         return None, usable
     if min_support is None:
-        min_support = max(config.MIN_SUPPORT, len(values) // 100)
+        min_support = default_min_support(len(values))
     return (qlo, qhi, qw, int(min_support), len(values)), usable
 
 
@@ -50,25 +47,52 @@ class GpuFingerprints:
                                 torch.from_numpy(np.array(spos)).to(self.dev)))
         self.max_ranges = max_ranges
         self.max_entries = max_entries
+        self.prefix_lookups = 0      # as StreamIndex: lookups run on a prefix (see lookup.PATHOLOGICAL)
+        self.lookups_given_up = 0
 
     def query_batch(self, preps: list, max_candidates: int = 60) -> list[list[tuple[int, int, int]]]:
-        """For each prepared sequence: [(support, stream id, offset)], best first, as StreamIndex.query."""
+        """For each prepared sequence: [(support, stream id, offset)], best first, as StreamIndex.query.
+        A sequence covering more than PATHOLOGICAL entries is looked up again on its first half, quarter,
+        ... (`lookup.shrink_prefix`), as on the CPU."""
         out: list[list] = [[] for _ in preps]
+        preps = list(preps)
+        todo = list(range(len(preps)))
+        shortened: set[int] = set()
+        while todo:
+            over = self._batch(todo, preps, out, max_candidates)
+            todo = []
+            for i in over:
+                nxt = shrink_prefix(*preps[i])
+                if nxt is None:
+                    self.lookups_given_up += 1
+                    shortened.discard(i)
+                    continue
+                preps[i] = nxt
+                shortened.add(i)
+                todo.append(i)
+        self.prefix_lookups += len(shortened)
+        return out
+
+    def _batch(self, todo: list[int], preps, out, max_candidates: int) -> list[int]:
+        """Look up the sequences `todo` in groups; the ones over PATHOLOGICAL are returned, untouched."""
+        over: list[int] = []
         group: list[int] = []
         n_ranges = 0
-        for i, p in enumerate(preps):
+        for i in todo:
+            p = preps[i]
             if p is None:
                 continue
             if group and n_ranges + len(p[0]) > self.max_ranges:
-                self._group(group, preps, out, max_candidates)
+                over += self._group(group, preps, out, max_candidates)
                 group, n_ranges = [], 0
             group.append(i)
             n_ranges += len(p[0])
         if group:
-            self._group(group, preps, out, max_candidates)
-        return out
+            over += self._group(group, preps, out, max_candidates)
+        return over
 
-    def _group(self, members: list[int], preps, out, max_candidates: int) -> None:
+    def _group(self, members: list[int], preps, out, max_candidates: int) -> list[int]:
+        """Fill `out` for `members`; return those over PATHOLOGICAL (no candidates filled)."""
         t = self.t
         dev = self.dev
         twoL = 2 * self.L
@@ -92,6 +116,7 @@ class GpuFingerprints:
         # sequences with more entries than the CPU path tolerates get no candidates, as there.
         # The rest are split into sub-groups of at most max_entries entries (one sequence may exceed it).
         tot = totals.cpu().numpy()
+        over = [i for k, i in enumerate(members) if tot[k] > PATHOLOGICAL]
         sub = np.full(G, -1, dtype=np.int64)
         acc, g = 0, 0
         for k in range(G):
@@ -135,7 +160,7 @@ class GpuFingerprints:
             res_cnt.append(cnt[good].cpu().numpy())
             del uniq, cnt, seq, rest, sid, off, good
         if not res_seq:
-            return
+            return over
         seq, sid, off, cnt = (np.concatenate(x) for x in (res_seq, res_sid, res_off, res_cnt))
         # per sequence: support descending, then (stream, offset) ascending, as the CPU path's stable sort
         order = np.lexsort((sid * twoL + off, -cnt, seq))
@@ -145,3 +170,4 @@ class GpuFingerprints:
         for k, i in enumerate(members):
             a, e = starts[k], min(ends[k], starts[k] + max_candidates)
             out[i] = [(int(cnt[x]), int(sid[x]), int(off[x])) for x in range(a, e)]
+        return over
