@@ -2,7 +2,7 @@
 
 usage:
   python scripts/redo_repos.py LIST --out RUN_DIR [--blind LIST2] [--parallel N] [--model claude-opus-5-5]
-                               [--ai-name "Claude Opus 5.5"] [--stages ACE] [--only NAME ...]
+                               [--ai-name "Claude Opus 5.5"] [--stages ACE] [--only NAME ...] [--note TEXT]
 
 LIST: paper folders, one per line (folders with `Verdict: finding` and a repo). For each, RUN_DIR
 gets `work/<paper folder name>/`, a stand-in for the paper folder (the article files linked, the
@@ -117,6 +117,12 @@ def record(out: Path, row: dict) -> None:
     D.log(f"{row['paper']}: {row.get('stage')} {row.get('status')} {row.get('detail', '')}"[:300])
 
 
+def person_note(a) -> str:
+    """A person's decision for this run (--note), given to the recipe, write-up and check agents;
+    it overrides the prompt where they disagree (Dan, 2026-12-21: pdig.0001050, S3 is the finding)."""
+    return f"\n\n## A person's decision for this paper\n\n{a.note.strip()}\n" if a.note else ""
+
+
 def one(paper: Path, a, blind: bool) -> None:
     out, name = a.out, paper.name
     if old_repo(paper) is None:
@@ -131,7 +137,7 @@ def one(paper: Path, a, blind: bool) -> None:
                 "start from the paper, the supplementary files and `findings.v2.json`." if ref else
                 "There is no earlier repo to consult: work from the paper, the supplementary files and `findings.v2.json`.")
         prompt = (D.prompt_body("repo_recipe_agent.md").replace("{PAPER_FOLDER}", str(work)).replace("{REPO}", str(repo))
-                  .replace("{OLD_REPO}", hint).replace("{FILES}", files_part)) + D.RESOURCES
+                  .replace("{OLD_REPO}", hint).replace("{FILES}", files_part)) + D.RESOURCES + person_note(a)
         rc, mins = D.agent(prompt, [work, paper] + ([ref] if ref else []), a.model, D.REPO_TIMEOUT, logs / f"A_{name}.log")
         if rc == 75:
             return record(out, {**row, "stage": "A", "status": "usage limit"})
@@ -152,7 +158,7 @@ def one(paper: Path, a, blind: bool) -> None:
 
     if "C" in a.stages and not (repo / ".git").exists():
         prompt = (D.prompt_body("repo_writeup_agent.md").replace("{PAPER_FOLDER}", str(work)).replace("{REPO}", str(repo))
-                  .replace("{README_OUTLINE}", outline).replace("{AI_NAME}", a.ai_name)) + D.RESOURCES
+                  .replace("{README_OUTLINE}", outline).replace("{AI_NAME}", a.ai_name)) + D.RESOURCES + person_note(a)
         last = out / "gate" / f"{name}.txt"
         for attempt in (1, 2):
             p = prompt if attempt == 1 else prompt + ("\n\n## Earlier attempt\n\nThe README is written but the QA gate failed:\n\n```\n"
@@ -198,7 +204,7 @@ def one(paper: Path, a, blind: bool) -> None:
         scratch.mkdir(parents=True, exist_ok=True)
         if not (scratch / "check.json").exists():
             prompt = (D.prompt_body("repo_check_agent.md").replace("{REPO}", str(repo)).replace("{PAPER_FOLDER}", str(work))
-                      .replace("{SCRATCH}", str(scratch))) + D.RESOURCES
+                      .replace("{SCRATCH}", str(scratch))) + D.RESOURCES + person_note(a)
             rc, mins = D.agent(prompt, [work, paper, scratch], a.model, D.TRIAGE_TIMEOUT, logs / f"E_{name}.log")
             if rc == 75:
                 return record(out, {**row, "stage": "E", "status": "usage limit"})
@@ -254,6 +260,7 @@ def main() -> None:
     ap.add_argument("--push-org", default="", metavar="ORG",
                     help="off by default: push each gate-passing repo to this GitHub organisation as a PRIVATE repo (needs `gh` signed in)")
     ap.add_argument("--only", nargs="*")
+    ap.add_argument("--note", default="", help="a person's decision, appended to the A, C and E prompts (overrides them)")
     a = ap.parse_args()
     a.out = a.out.resolve()
     a.out.mkdir(parents=True, exist_ok=True)
