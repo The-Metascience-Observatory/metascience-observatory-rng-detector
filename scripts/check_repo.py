@@ -15,7 +15,10 @@ import unicodedata
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import check_commit_emails  # noqa: E402
+import check_machine_names  # noqa: E402
 from rngdetect.report import recipe_check, triage_note  # noqa: E402
 from rngdetect.report.important import has_important, without_important  # noqa: E402
 from rngdetect.sources.jats_tables import fix_text  # noqa: E402
@@ -174,6 +177,9 @@ for R in repos:
                                                           r"@example\.(com|invalid)$|@localhost$", e))
     check(not personal, "commits use the GitHub username address only (no personal email)"
           + (f": {len(personal)} other address(es) in the history" if personal else ""))
+    msg_emails = check_commit_emails.message_hits(log)
+    check(not msg_emails, "no consumer-domain or hostname-derived emails in commit messages or trailers"
+          + (f": {len(msg_emails)} address(es) found" if msg_emails else ""))
     # Run logs and local paths: not needed to reproduce anything, and they show this machine's
     # folders. The same rules as scripts/fix_repo_identity.py, which removes them from a history.
     logs = re.compile(r"(^|/)(run_meta[^/]*\.json|[^/]*run_meta\.json|[^/]*screen[^/]*log[^/]*|[^/]*stdout[^/]*\.txt|[^/]*\.log)$", re.I)
@@ -187,6 +193,10 @@ for R in repos:
     local = sorted(set(local) - set(logged))
     check(not local, "no absolute local paths in committed files, now or earlier (write <repo>/... instead)"
           + (f": {', '.join(local[:4])}" if local else ""))
+    host_files = [t for t in tracked if not t.startswith("sources/") and (R / t).is_file()
+                  and check_machine_names.scan_machine_hostnames(t, (R / t).read_bytes())]
+    check(not host_files, "no machine hostnames in tracked files"
+          + (f": {', '.join(host_files[:4])}" if host_files else ""))
     remote = subprocess.run(["git", "-C", str(R), "remote", "-v"], capture_output=True, text=True).stdout
     check(not remote.strip() or "Metascience-Observatory-Reproductions" in remote, "remote, if any, is the reproductions org")
     if (R / "compare.csv").exists():
