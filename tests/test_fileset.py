@@ -56,6 +56,13 @@ def test_runner_finds_seeded_columns_per_paper_and_resumes(small_index_dir, tmp_
     _csv(root / "10.1--c" / "added.csv", 3)
     tot2 = fileset.run(out, [root], jobs=1, index_dir=small_index_dir, margin=30, gpu=False, nice=0, log=logs.append)
     assert tot2["shards"] == 1 and tot2["hits"] == 1
+    # a run in a new folder skips what the old folder finished (2026-12-18: the archive screen's folder was full)
+    _csv(root / "10.1--c" / "added2.csv", 5)
+    out2 = tmp_path / "run2"
+    tot3 = fileset.run(out2, [root], jobs=1, index_dir=small_index_dir, margin=30, gpu=False, nice=0,
+                       log=logs.append, done_from=[out])
+    assert tot3["shards"] == 1 and tot3["hits"] == 1
+    assert [f.name.split(".")[0] for f in (out2 / "files").glob("*.done")] == ["added2"]
 
 
 def test_unreadable_file_is_recorded_not_fatal(small_index_dir, tmp_path):
@@ -66,3 +73,38 @@ def test_unreadable_file_is_recorded_not_fatal(small_index_dir, tmp_path):
     tot = fileset.run(out, [root], jobs=1, index_dir=small_index_dir, margin=30, gpu=False, nice=0, log=lambda *a: None)
     (st,) = [json.loads(f.read_text()) for f in (out / "files").glob("*.stats.json")]
     assert tot["hits"] == 0 and st["sequences"] == 0
+
+
+def test_list_cache_keeps_names_with_tabs_and_newlines(tmp_path):
+    """File names unpacked from archives can hold tabs, newlines and carriage returns; the cached
+    list (JSON lines) gives them back intact, and an older tab-separated cache is read and converted."""
+    root = tmp_path / "root"
+    names = ["plain.txt", "Fig S1 for\r\n Patients.pdf", "a\tb::high.txt", "log\n\n2 removed.txt"]
+    for n in names:
+        (root / "PMC1.1").mkdir(parents=True, exist_ok=True)
+        (root / "PMC1.1" / n).write_text("x" * len(n))
+    out = tmp_path / "out"
+    exts = {".txt", ".pdf"}
+    first = fileset._listed_with_sizes(out, [root], exts)
+    again = fileset._listed_with_sizes(out, [root], exts)
+    assert sorted(f.name for _, f, _ in first) == sorted(names)
+    assert again == first and all(f.stat().st_size == n for _, f, n in again)
+    cache = next((out / "file_lists").glob("*.jsonl"))
+    legacy = cache.with_suffix(".tsv")
+    with open(legacy, "w", newline="") as fh:
+        fh.writelines(f"{p}\t{f}\t{n}\n" for p, f, n in first)
+    cache.unlink()
+    assert fileset._listed_with_sizes(out, [root], exts) == first
+    assert cache.exists()
+
+
+def test_done_and_fault_markers_come_from_one_listing(tmp_path):
+    """A restart finds finished and GPU-faulted units by listing the folder once (2026-12-17: a
+    per-unit lookup over millions of units held the archive screen for 1-2 hours after a restart)."""
+    from rngdetect.corpus.europepmc import _markers
+    for name in ("a.csv.1ce2ecae.done", "a.csv.1ce2ecae.jsonl", "a.csv.1ce2ecae.stats.json",
+                 "b.txt.38a5d9ef.gpu_faults", "c.done.txt.ff.done"):
+        (tmp_path / name).write_text("1")
+    done, faulted = _markers(tmp_path)
+    assert done == {"a.csv.1ce2ecae", "c.done.txt.ff"}
+    assert faulted == {"b.txt.38a5d9ef"}

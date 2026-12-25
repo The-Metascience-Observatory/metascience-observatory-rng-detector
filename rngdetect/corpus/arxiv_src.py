@@ -243,7 +243,7 @@ def parse_arxiv_shard(task: tuple) -> dict:
                 if len(s.values) > SEQ_MAX_VALUES:
                     s.values = s.values[:SEQ_MAX_VALUES]
                     st["seqs_truncated"] = st.get("seqs_truncated", 0) + 1
-                prep = prepare_sequence(s.values, s.precision, index)
+                prep = prepare_sequence(s.values, s.precision, index, s.provenance.axis)
                 if prep is None:
                     continue
                 part = "row" if s.provenance.axis == "row" else "col"

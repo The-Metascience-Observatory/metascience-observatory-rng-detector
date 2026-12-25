@@ -78,19 +78,47 @@ def list_files(roots: list[Path], exts: set[str] | None = None) -> list[tuple[st
 
 def _listed_with_sizes(out_dir: Path, roots: list[Path], exts: set[str] | None) -> list[tuple[str, Path, int]]:
     """list_files plus sizes, cached in <out>/file_lists/ (walking a large set on a busy disk takes an
-    hour; size tiers and restarts reuse the walk). Delete the cache file to see newly added files."""
+    hour; size tiers and restarts reuse the walk). Delete the cache file to see newly added files.
+
+    The cache is JSON lines, one [paper, path, bytes] per line, because file names unpacked from
+    archives can hold tabs and newlines. A cache in the earlier tab-separated format (.tsv) is read
+    with `_read_tsv_cache`, which rejoins such rows, and rewritten as JSON lines."""
     import hashlib
     import json
     key = json.dumps([[str(Path(r).resolve()) for r in roots], sorted(exts or extensions())])
-    cache = out_dir / "file_lists" / (hashlib.sha1(key.encode()).hexdigest()[:16] + ".tsv")
+    stem = out_dir / "file_lists" / hashlib.sha1(key.encode()).hexdigest()[:16]
+    cache, legacy = stem.with_suffix(".jsonl"), stem.with_suffix(".tsv")
     if cache.exists():
-        rows = [ln.split("\t") for ln in cache.read_text().splitlines() if ln]
-        return [(p, Path(f), int(n)) for p, f, n in rows]
-    out = [(p, f, f.stat().st_size) for p, f in list_files(roots, exts)]
+        with open(cache, encoding="utf-8", newline="") as fh:
+            return [(p, Path(f), int(n)) for p, f, n in map(json.loads, fh)]
+    if legacy.exists():
+        out = _read_tsv_cache(legacy)
+    else:
+        out = [(p, f, f.stat().st_size) for p, f in list_files(roots, exts)]
     cache.parent.mkdir(parents=True, exist_ok=True)
     tmp = cache.with_suffix(".tmp")
-    tmp.write_text("".join(f"{p}\t{f}\t{n}\n" for p, f, n in out))
+    with open(tmp, "w", encoding="utf-8", newline="") as fh:
+        fh.writelines(json.dumps([p, str(f), n], ensure_ascii=False) + "\n" for p, f, n in out)
     tmp.replace(cache)
+    return out
+
+
+def _read_tsv_cache(path: Path) -> list[tuple[str, Path, int]]:
+    """Rows of a tab-separated list cache, `paper<TAB>path<TAB>bytes`, where a path may itself hold
+    tabs or newlines: a row runs from a line that starts `paper<TAB>/` to the next `<TAB>bytes` that
+    ends a line followed by such a start (or the end of the file)."""
+    import re
+    row = re.compile(r"([^\t\n/]+)\t(/.*?)\t(\d+)\n(?=[^\t\n/]+\t/|\Z)", re.S)
+    with open(path, encoding="utf-8", newline="") as fh:   # keep a "\r" inside a name
+        text = fh.read()
+    out, pos = [], 0
+    for m in row.finditer(text):
+        if m.start() != pos:
+            raise ValueError(f"{path}: unreadable row at byte {pos}")
+        out.append((m.group(1), Path(m.group(2)), int(m.group(3))))
+        pos = m.end()
+    if pos != len(text):
+        raise ValueError(f"{path}: unreadable row at byte {pos}")
     return out
 
 
@@ -145,7 +173,7 @@ def parse_file(task: tuple) -> dict:
                 if n_values + len(s.values) > UNIT_VALUES_MAX:
                     st["values_skipped_budget"] = st.get("values_skipped_budget", 0) + len(s.values)
                     continue
-                prep = prepare_sequence(s.values, s.precision, index)
+                prep = prepare_sequence(s.values, s.precision, index, s.provenance.axis)
                 if prep is None:
                     continue
                 st["eligible"] += 1
@@ -172,7 +200,8 @@ def parse_file(task: tuple) -> dict:
 def run(out_dir: Path, roots: list[Path], jobs: int | None = None, index_dir: Path | None = None,
         margin: float = SET_MARGIN, gpu: bool = True, nice: int = 10, max_rows: int = config.SHEET_MAX_ROWS,
         timeout: int = FILE_TIMEOUT, exts: set[str] | None = None, min_bytes: int = 0,
-        max_bytes: int | None = None, cache_list: bool = False, log=print) -> dict:
+        max_bytes: int | None = None, cache_list: bool = False, log=print,
+        done_from: list[Path] | None = None) -> dict:
     from ..screen import _safe_name
     roots = [Path(r) for r in roots]
     sized = (_listed_with_sizes(Path(out_dir), roots, exts) if cache_list
@@ -185,4 +214,4 @@ def run(out_dir: Path, roots: list[Path], jobs: int | None = None, index_dir: Pa
             "n_papers": len({p for p, _ in files}), "max_rows": max_rows, "file_timeout": timeout,
             "exts": sorted(exts) if exts else None, "min_bytes": min_bytes, "max_bytes": max_bytes}
     return run_units(Path(out_dir), units, parse_file, "files", info, jobs=jobs, index_dir=index_dir,
-                     margin=margin, gpu=gpu, nice=nice, log=log)
+                     margin=margin, gpu=gpu, nice=nice, log=log, done_from=done_from)

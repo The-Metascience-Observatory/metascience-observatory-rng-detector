@@ -23,12 +23,24 @@ def cmd_build_index(a):
     from .index.build import build_index
     from .generators.seeds import default_seeds
     seeds = default_seeds(a.max_seed)
+    specs = None
+    if a.date_seeds:
+        from .generators import SPEC_BY_NAME
+        from .generators.seeds import date_seeds
+        y0, y1 = (int(y) for y in a.date_years.split("-")) if a.date_years else config.DATE_SEED_YEARS
+        seeds = date_seeds(y0, y1)
+        specs = [SPEC_BY_NAME[n] for n in config.DATE_SEED_STREAMS]
+        if a.out is None:
+            a.out = config.date_index_dir()
+        if a.length is None:
+            a.length = config.DATE_SEED_LENGTH
+    if a.length is None:
+        a.length = config.RAW_LENGTH
     if a.decoy:
         from .generators.seeds import decoy_seeds
         seeds = decoy_seeds(len(seeds))
         if a.out is None:
             a.out = config.index_dir().parent / "index_decoy"
-    specs = None
     if a.generators:
         from .generators import STREAM_SPECS
         want = [g.strip() for g in a.generators.split(",") if g.strip()]
@@ -104,14 +116,31 @@ def cmd_screen(a):
         if not a.gpu and a.raster:
             print("note: paired (x, y) matching for raster scatters runs with --gpu "
                   "(or add it on the CPU with --matchers ordered,sorted,trend,paired)", file=sys.stderr)
+    date_index = _date_index() if getattr(a, "date_seeds", False) else None
     if a.out is None:
+        from .match import evidence
         if a.margin_bits not in (None, "auto"):
-            from .match import evidence
             evidence.set_margin(a.margin_bits)
         out = lambda res: print(json.dumps(res, indent=1 if a.verbose else None)[:20000] if a.verbose else _brief(res))
+
+        def date_pass(paths):
+            """--date-seeds: the same files against the date-seed index, DATE_EXTRA_BITS more margin."""
+            if date_index is None:
+                return
+            base = evidence.MARGIN_BITS
+            evidence.set_margin(base + config.DATE_EXTRA_BITS)
+            try:
+                for p in paths:
+                    res = screen_file(p, date_index, a.deep, a.gpu, tuple(a.matchers.split(",")), a.raster)
+                    res["pass"] = "date_seeds"
+                    print("date seeds: " + _brief(res) if not a.verbose else json.dumps(res, indent=1)[:20000])
+            finally:
+                evidence.set_margin(base)
+
         if a.margin_bits != "auto":
             for p in a.inputs:
                 out(screen_file(p, a.index, a.deep, a.gpu, tuple(a.matchers.split(",")), a.raster))
+            date_pass(a.inputs)
             return
         from .screen import apply_set_margin, auto_margin_bits, collect_paths
         results = [screen_file(p, a.index, a.deep, a.gpu, tuple(a.matchers.split(",")), a.raster)
@@ -122,9 +151,19 @@ def cmd_screen(a):
         for r in results:
             out(r)
         print(f"auto margin: {n:,} sequences -> {bits:.1f} bits; kept {kept} hits, set aside {aside}", file=sys.stderr)
+        if date_index is not None:        # at the set's margin plus the extra bit
+            evidence.set_margin(bits)
+            date_pass(collect_paths(a.inputs, raster=a.raster))
     else:
         screen_paths(a.inputs, a.out, jobs=a.jobs, index_dir=a.index, deep=a.deep, nice=a.nice, gpu=a.gpu,
                      matchers=tuple(a.matchers.split(",")), margin=a.margin_bits, raster=a.raster)
+        if date_index is not None:
+            from .match import evidence
+            m = a.margin_bits if a.margin_bits == "auto" else \
+                (a.margin_bits if a.margin_bits is not None else evidence.MARGIN_BITS) + config.DATE_EXTRA_BITS
+            print(f"date-seed pass: index {date_index} -> {Path(a.out) / 'date_seeds'}", flush=True)
+            screen_paths(a.inputs, Path(a.out) / "date_seeds", jobs=a.jobs, index_dir=date_index, deep=a.deep,
+                         nice=a.nice, gpu=a.gpu, matchers=tuple(a.matchers.split(",")), margin=m, raster=a.raster)
 
 
 def _brief(res) -> str:
@@ -191,6 +230,31 @@ def cmd_export_workbench(a):
     print(json.dumps(short, indent=1))
 
 
+def _date_index() -> Path:
+    """The date-seed index for a --date-seeds pass; stops with the build command when it is missing."""
+    d = config.date_index_dir()
+    if not (d / "meta.json").exists():
+        raise SystemExit(f"--date-seeds: no date-seed index at {d}; build it once with `rngdetect build-index --date-seeds`")
+    return d
+
+
+def _date_pass(a, default_margin: float, run):
+    """Second pass of a corpus command for --date-seeds: the same units against the date-seed index,
+    at DATE_EXTRA_BITS more margin, written to <out>/date_seeds so the main results stay as they are.
+    `run(out, index_dir, margin)` is the command's own run with those three replaced."""
+    if not getattr(a, "date_seeds", False):
+        return None
+    index = _date_index()
+    margin = (a.margin_bits if a.margin_bits is not None else default_margin) + config.DATE_EXTRA_BITS
+    print(f"date-seed pass: index {index}, margin {margin} bits -> {Path(a.out) / 'date_seeds'}", flush=True)
+    return _corpus_run(a, lambda: run(Path(a.out) / "date_seeds", index, margin))
+
+
+def _print_date_pass(tot) -> None:
+    if tot is not None:
+        print(json.dumps({"date_seeds": tot}))
+
+
 def _corpus_run(a, run):
     """Run a corpus screen (`run()` returns its totals; it reads a.cpu when called). Without CUDA it falls
     back to --cpu with a warning. A GPU fault leaves the CUDA context unusable, so the command exits with
@@ -211,10 +275,11 @@ def cmd_europepmc(a):
     shards = a.shards.split(",") if a.shards else None
     if a.shard_list:
         shards = [l.strip() for l in Path(a.shard_list).read_text().split() if l.strip()]
-    tot = _corpus_run(a, lambda: run(Path(a.out), Path(a.corpus or DEFAULT_CORPUS), shards, jobs=a.jobs, index_dir=a.index,
-              margin=a.margin_bits if a.margin_bits is not None else CORPUS_MARGIN, gpu=not a.cpu,
-              nice=a.nice, max_articles=a.max_articles))
+    go = lambda out, index, margin: run(out, Path(a.corpus or DEFAULT_CORPUS), shards, jobs=a.jobs, index_dir=index,
+                                        margin=margin, gpu=not a.cpu, nice=a.nice, max_articles=a.max_articles)
+    tot = _corpus_run(a, lambda: go(Path(a.out), a.index, a.margin_bits if a.margin_bits is not None else CORPUS_MARGIN))
     print(json.dumps(tot))
+    _print_date_pass(_date_pass(a, CORPUS_MARGIN, go))
 
 
 def cmd_pmc_sheets(a):
@@ -223,11 +288,13 @@ def cmd_pmc_sheets(a):
     pmcids = None
     if a.pmcids:
         pmcids = {l.strip().split()[0] for l in Path(a.pmcids).read_text().splitlines() if l.strip()}
-    tot = _corpus_run(a, lambda: run(Path(a.out), Path(a.mirror or DEFAULT_MIRROR), pmcids, jobs=a.jobs, index_dir=a.index,
-              margin=a.margin_bits if a.margin_bits is not None else CORPUS_MARGIN, gpu=not a.cpu,
+    go = lambda out, index, margin: run(out, Path(a.mirror or DEFAULT_MIRROR), pmcids, jobs=a.jobs, index_dir=index,
+              margin=margin, gpu=not a.cpu,
               nice=a.nice, max_rows=a.max_rows or MAX_ROWS, timeout=a.file_timeout or FILE_TIMEOUT,
-              exts={e if e.startswith(".") else "." + e for e in a.ext.lower().split(",")} if a.ext else None))
+              exts={e if e.startswith(".") else "." + e for e in a.ext.lower().split(",")} if a.ext else None)
+    tot = _corpus_run(a, lambda: go(Path(a.out), a.index, a.margin_bits if a.margin_bits is not None else CORPUS_MARGIN))
     print(json.dumps(tot))
+    _print_date_pass(_date_pass(a, CORPUS_MARGIN, go))
 
 
 def cmd_pmc_pdfs(a):
@@ -243,12 +310,17 @@ def cmd_pmc_pdfs(a):
 def cmd_fileset(a):
     from .corpus.fileset import SET_MARGIN, run
     from .corpus.pmc_sheets import FILE_TIMEOUT
-    tot = _corpus_run(a, lambda: run(Path(a.out), [Path(r) for r in a.roots], jobs=a.jobs, index_dir=a.index,
-              margin=a.margin_bits if a.margin_bits is not None else SET_MARGIN, gpu=not a.cpu,
+    go = lambda out, index, margin, done_from: run(out, [Path(r) for r in a.roots], jobs=a.jobs, index_dir=index,
+              margin=margin, gpu=not a.cpu,
               nice=a.nice, timeout=a.file_timeout or FILE_TIMEOUT,
               exts={e if e.startswith(".") else "." + e for e in a.ext.lower().split(",")} if a.ext else None,
-              min_bytes=a.min_bytes, max_bytes=a.max_bytes, cache_list=a.cache_list))
+              min_bytes=a.min_bytes, max_bytes=a.max_bytes, cache_list=a.cache_list, done_from=done_from)
+    tot = _corpus_run(a, lambda: go(Path(a.out), a.index, a.margin_bits if a.margin_bits is not None else SET_MARGIN,
+                                    [Path(d) for d in a.done_from or []]))
     print(json.dumps(tot))
+    # the date pass resumes from earlier date passes only: a main run's finished files are not date-screened
+    _print_date_pass(_date_pass(a, SET_MARGIN, lambda out, index, margin: go(
+        out, index, margin, [Path(d) / "date_seeds" for d in a.done_from or []])))
 
 
 def cmd_arxiv_src(a):
@@ -256,10 +328,12 @@ def cmd_arxiv_src(a):
     shards = a.shards.split(",") if a.shards else None
     if a.shard_list:
         shards = [l.strip() for l in Path(a.shard_list).read_text().split() if l.strip()]
-    tot = _corpus_run(a, lambda: arxiv_src.run(Path(a.out), Path(a.corpus), shards, jobs=a.jobs, index_dir=a.index,
-                       margin=a.margin_bits, gpu=not a.cpu, nice=a.nice, max_papers=a.max_papers,
-                       timeout=a.file_timeout))
+    go = lambda out, index, margin: arxiv_src.run(out, Path(a.corpus), shards, jobs=a.jobs, index_dir=index,
+                       margin=margin, gpu=not a.cpu, nice=a.nice, max_papers=a.max_papers,
+                       timeout=a.file_timeout)
+    tot = _corpus_run(a, lambda: go(Path(a.out), a.index, a.margin_bits))
     print(json.dumps(tot))
+    _print_date_pass(_date_pass(a, arxiv_src.MARGIN, go))
 
 
 def cmd_review_tables(a):
@@ -293,11 +367,17 @@ def main(argv=None):
     b = sub.add_parser("build-index", help="generate streams and fingerprints (one-off, several GB)")
     b.add_argument("--out", type=Path, default=None, help=f"default {config.index_dir()}")
     b.add_argument("--max-seed", type=int, default=1023, help="index every seed 0..N plus the special seeds")
-    b.add_argument("--length", type=int, default=config.RAW_LENGTH)
+    b.add_argument("--length", type=int, default=None,
+                   help=f"draws kept per stream (default {config.RAW_LENGTH}; {config.DATE_SEED_LENGTH} with --date-seeds)")
     b.add_argument("--jobs", type=int, default=8)
     b.add_argument("--decoy", action="store_true",
                    help="index the same stream types for random seeds nobody types (default out: index_decoy); "
                         "screening against it measures the chance-hit rate")
+    b.add_argument("--date-seeds", action="store_true",
+                   help="build the optional date-seed index (default out: index_dates): every day of "
+                        f"{config.DATE_SEED_YEARS[0]}-{config.DATE_SEED_YEARS[1]} as YYYYMMDD and YYMMDD, for NumPy, R and "
+                        "Python uniform streams only. Screening commands search it only when given --date-seeds")
+    b.add_argument("--date-years", default=None, metavar="FIRST-LAST", help="years for --date-seeds (e.g. 2015-2027)")
     b.add_argument("--generators", default=None,
                    help="only these generators, comma-separated name prefixes (e.g. vba_ or stata_,r_mt)")
     b.set_defaults(fn=cmd_build_index)
@@ -344,6 +424,9 @@ def main(argv=None):
                    help="evidence margin in bits (default 10, per sequence), or auto: screen at 10, then keep "
                         "only hits that clear 10 + log2(N), N = sequences in all the files screened")
     s.add_argument("-v", "--verbose", action="store_true")
+    s.add_argument("--date-seeds", action="store_true", help="after the main pass, screen the same input against the date-seed index (seeds such as 20250909 "
+                             "and 250909; build it once with `build-index --date-seeds`). Off by default. Results go to "
+                             "<out>/date_seeds, at one more bit of margin")
     s.set_defaults(fn=cmd_screen)
 
     m = sub.add_parser("summary", help="rank a screening run")
@@ -414,6 +497,9 @@ def main(argv=None):
                     help="evidence margin beyond the search size (default 36: corpus-wide chance hits < ~1/1000)")
     ep.add_argument("--max-articles", type=int, default=0, help="per shard, for quick tests (0 = all)")
     ep.add_argument("--cpu", action="store_true", help="no GPU: fingerprint matching only (no coarse scan)")
+    ep.add_argument("--date-seeds", action="store_true", help="after the main pass, screen the same input against the date-seed index (seeds such as 20250909 "
+                             "and 250909; build it once with `build-index --date-seeds`). Off by default. Results go to "
+                             "<out>/date_seeds, at one more bit of margin")
     ep.set_defaults(fn=cmd_europepmc)
 
     ps = sub.add_parser("pmc-sheets", help="screen supplementary spreadsheets in the shared PMC OA mirror (GPU)")
@@ -428,6 +514,9 @@ def main(argv=None):
     ps.add_argument("--file-timeout", type=int, default=None, help="seconds per file (default 120)")
     ps.add_argument("--cpu", action="store_true", help="no GPU: fingerprint matching only")
     ps.add_argument("--ext", default=None, help="only these file types, comma-separated (e.g. xls)")
+    ps.add_argument("--date-seeds", action="store_true", help="after the main pass, screen the same input against the date-seed index (seeds such as 20250909 "
+                             "and 250909; build it once with `build-index --date-seeds`). Off by default. Results go to "
+                             "<out>/date_seeds, at one more bit of margin")
     ps.set_defaults(fn=cmd_pmc_sheets)
 
     fs = sub.add_parser("fileset", help="screen the data and table files of a folder of paper folders (GPU); "
@@ -446,6 +535,12 @@ def main(argv=None):
     fs.add_argument("--min-bytes", type=int, default=0, help="only files at least this large")
     fs.add_argument("--max-bytes", type=int, default=None,
                     help="only files smaller than this (run big files with fewer --jobs: parse memory grows with size)")
+    fs.add_argument("--done-from", action="append", default=None, metavar="RUN_DIR",
+                    help="an earlier run dir whose finished files are skipped (repeatable): go on in a new --out "
+                         "when the old one's folder is full")
+    fs.add_argument("--date-seeds", action="store_true", help="after the main pass, screen the same input against the date-seed index (seeds such as 20250909 "
+                             "and 250909; build it once with `build-index --date-seeds`). Off by default. Results go to "
+                             "<out>/date_seeds, at one more bit of margin")
     fs.set_defaults(fn=cmd_fileset)
     from .corpus import arxiv_src
     ax = sub.add_parser("arxiv-src", help="arXiv stage A: TeX tables, plotted numbers in the TeX and data files of "
@@ -461,6 +556,9 @@ def main(argv=None):
     ax.add_argument("--max-papers", type=int, default=0, help="papers per shard (0: all; for tests)")
     ax.add_argument("--file-timeout", type=int, default=arxiv_src.FILE_TIMEOUT, help="seconds per data file")
     ax.add_argument("--cpu", action="store_true", help="no GPU: fingerprint matching only")
+    ax.add_argument("--date-seeds", action="store_true", help="after the main pass, screen the same input against the date-seed index (seeds such as 20250909 "
+                             "and 250909; build it once with `build-index --date-seeds`). Off by default. Results go to "
+                             "<out>/date_seeds, at one more bit of margin")
     ax.set_defaults(fn=cmd_arxiv_src)
 
     from .corpus import pmc_pdfs

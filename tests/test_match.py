@@ -140,3 +140,17 @@ def test_scan_streams_stops_at_deadline(small_index_dir):
     ids = ix.stream_ids_for_seeds([42])
     assert scan_streams(s, ix, ids, deadline=time.time() - 1) == []          # past: nothing scanned
     assert scan_streams(s, ix, ids, deadline=time.time() + 600)              # ample: same as no deadline
+
+
+def test_verify_shard_counts_candidates_past_the_limits(small_index_dir, monkeypatch):
+    from rngdetect.corpus import europepmc as E
+    ix = StreamIndex(small_index_dir)
+    s = seq(20 + 2.5 * pubpeer_fig5_program()[("map", "BrainGNN")], precision=1e-6)
+    sid = int(ix.stream_ids_for_seeds([42])[0])
+    task = ("u", [(0, s.values, 1e-6, s.provenance.to_dict(), None, None)], [[(1, sid, 0)]], [[]])
+    monkeypatch.setitem(E._W, "index", ix)
+    out = E.verify_shard(task)
+    assert out["candidates_cut"] == out["candidates_left"] == out["verify_errors"] == 0
+    monkeypatch.setattr(E, "CANDIDATES_SECONDS", -1)
+    out = E.verify_shard(task)
+    assert out["candidates_left"] == 1 and out["hits"] == []

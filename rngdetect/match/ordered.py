@@ -23,8 +23,10 @@ COARSE_FRACTION = 0.5 # below this fraction of usable fingerprint windows, use t
 SCAN_PREFIX = 200     # correlation scan aligns on at most this many leading points
 SCAN_R_MIN = 0.95
 SCAN_WINDOW = 32      # points per sliding window of the correlation scan (blocks that start mid-column)
+SCAN_WINDOW_MIN = 12  # ... narrowed to this where the values are precise enough for a short block to pass
 SCAN_MAX_WINDOWS = 24 # sliding windows per sequence; their stride grows on longer columns
-RUN_MIN = 20          # shortest run of coarser values that is matched on its own (mixed-precision columns)
+RUN_MIN = 20          # shortest run of coarser values that is matched on its own (mixed-precision columns);
+                      # a run holding at least half the column may be as short as config.MIN_POINTS
 RUN_MAX = 8           # such runs matched per sequence, longest first
 _FFT_CACHE_STREAMS = 1024   # stream sets up to this size keep their transform between sequences
 _FFT_CACHE: dict = {}
@@ -199,7 +201,8 @@ def coarse_runs(values: np.ndarray, precision: float) -> list[tuple[int, int, fl
 
     A column that stacks measured values (three decimals) on generated ones (whole numbers) gets
     the precision of its finest cells, and at that tolerance the rounded block can never fit. Each
-    such run of at least RUN_MIN values is matched on its own at its own precision. Only for
+    such run of at least RUN_MIN values is matched on its own at its own precision, and so is a shorter
+    one that makes up at least half the column (a few =AVERAGE or =STDEV cells under it). Only for
     decimal precisions (0.5 * 10^-D, as tabular sources report); marker coordinates have none.
     """
     if not precision > 0:
@@ -219,10 +222,16 @@ def coarse_runs(values: np.ndarray, precision: float) -> list[tuple[int, int, fl
         ok = np.concatenate([[False], dec <= d, [False]])
         edges = np.flatnonzero(ok[1:] != ok[:-1])
         for p, q in zip(edges[::2], edges[1::2]):
-            if q - p >= RUN_MIN and q - p < n:
+            if (q - p >= RUN_MIN or (q - p >= config.MIN_POINTS and 2 * (q - p) >= n)) and q - p < n:
                 runs.setdefault((int(p), int(q)), 0.5 * 10.0 ** (-d))      # coarsest level first
     out = sorted(((p, q, pr) for (p, q), pr in runs.items()), key=lambda t: t[0] - t[1])
     return out[:RUN_MAX]
+
+
+def shift_block(b: Block, p: int, precision: float | None, excess_bits: float | None = None) -> Block:
+    """A block found in the run starting at index `p` of a sequence, in that sequence's indices."""
+    return Block(b.obs_start + p, b.obs_end + p, b.stream_id, b.offset - p, b.fit,
+                 b.excess_bits if excess_bits is None else excess_bits, [c + p for c in b.clipped], precision)
 
 
 def match_ordered(seq: Sequence, index: StreamIndex, restrict_streams: np.ndarray | None = None,
@@ -241,8 +250,7 @@ def match_ordered(seq: Sequence, index: StreamIndex, restrict_streams: np.ndarra
         for b in _match_whole(sub, index, restrict_streams, min_support, coarse_streams, backend):
             excess = b.excess_bits - math.log2(n / (q - p))
             if excess >= evidence.MARGIN_BITS:
-                blocks.append(Block(b.obs_start + p, b.obs_end + p, b.stream_id, b.offset - p, b.fit, excess,
-                                    [c + p for c in b.clipped], prec))
+                blocks.append(shift_block(b, p, prec, excess))
     return _dedupe(blocks)
 
 
@@ -267,13 +275,25 @@ def _match_whole(seq: Sequence, index: StreamIndex, restrict_streams: np.ndarray
     return _dedupe(blocks)
 
 
-def scan_windows(n: int) -> list[tuple[int, int]]:
+def scan_width(values: np.ndarray, precision: float, need_bits: float) -> int:
+    """Points per sliding window: the length of the shortest block that could carry `need_bits` (search
+    size plus margin) at this precision, between SCAN_WINDOW_MIN and SCAN_WINDOW. Coarse values need
+    the full window; at three or more digits a 13-cell block can pass, and a 32-point window over it
+    would hold mostly other values."""
+    per_point = ordered_bits(values, tolerance(precision, float(np.ptp(values)) or 1.0), 3)
+    if per_point <= 0:
+        return SCAN_WINDOW
+    return int(min(SCAN_WINDOW, max(SCAN_WINDOW_MIN, math.ceil(2 + need_bits / per_point))))
+
+
+def scan_windows(n: int, width: int = SCAN_WINDOW) -> list[tuple[int, int]]:
     """(start, length) of the stretches the correlation scan aligns: the leading SCAN_PREFIX points,
-    then windows of SCAN_WINDOW points every half window (further apart on columns too long for
-    SCAN_MAX_WINDOWS of them). A block of at least one window plus one stride holds a whole window."""
+    then windows of `width` points every half window (further apart on columns too long for
+    SCAN_MAX_WINDOWS of them), the last one ending at the last value. A block of at least one window
+    plus one stride holds a whole window."""
     out = [(0, min(n, SCAN_PREFIX))]
-    W = SCAN_WINDOW
-    if n >= 2 * W:
+    W = width
+    if n >= W + W // 4:
         stride = max(W // 2, -(-(n - W) // (SCAN_MAX_WINDOWS - 1)))
         starts = list(range(0, n - W + 1, stride))
         if starts[-1] != n - W:
@@ -374,7 +394,8 @@ def scan_correlation(seq: Sequence, index: StreamIndex, stream_ids: np.ndarray, 
     keep = ~clip_mask(values)
     L = index.raw_length
     kernels: list[tuple[int, np.ndarray, np.ndarray]] = []
-    for start, m in scan_windows(n):
+    width = scan_width(values, seq.precision, search_bits(len(stream_ids), L, 1) + evidence.MARGIN_BITS)
+    for start, m in scan_windows(n, width):
         y = values[start:start + m]
         w = keep[start:start + m].astype(np.float64)
         if w.sum() < config.MIN_POINTS or m > L:

@@ -272,6 +272,13 @@ and generated values, and a snippet that regenerates them. Details: [docs/method
 - **Distributions:** uniform and normal draws, at any location and scale.
 - **Seeds:** 0 to 1023, plus the ones people type (42, 123, 1234, 12345, the years 1990 to 2030,
   31415, ...) and each program's default seed.
+- **Date seeds (off by default):** `rngdetect build-index --date-seeds` builds a second index
+  (about 4.5 GB, under a minute) of every day from 2020 to 2027 typed as a seed, as `20250909` and
+  as `250909`, for NumPy (`default_rng` and legacy), R and Python uniform streams, first 4,000
+  draws. `screen`, `fileset`, `pmc-sheets`, `europepmc` and `arxiv-src` search it only when given
+  `--date-seeds`: a second pass over the same input, at one more bit of margin, with its results
+  in `<out>/date_seeds/`. `pmc-pdfs` does not take the flag (it streams its files and would fetch
+  them twice).
 - **Exports:** the MATLAB, Stata and SPSS exports are not in this repository. Without one, its
   streams are skipped when the index is built.
 

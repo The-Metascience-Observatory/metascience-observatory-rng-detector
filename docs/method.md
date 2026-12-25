@@ -29,12 +29,16 @@ How `rngdetect` matches values to generator streams, how it decides a match is r
    stream. Clipped values are set aside and re-admitted. Coarse values (for example a column
    rounded to two decimals) cannot be fingerprinted, so they get a correlation scan over the
    shortlist seeds instead. The scan aligns the column's leading 200 or fewer values, and
-   windows of 32 values every 16 rows (at most 24 windows, further apart on longer columns), so
-   a generated block of about 48 or more rounded values is found wherever it starts in the
-   column. A column takes the precision of its finest cells; a run of 20 or more cells written
-   with fewer decimals (whole numbers under three-decimal values) is also matched on its own, at
-   its own precision, and its hits carry `extra.block_precision`. Both apply to
-   `rngdetect screen`; the corpus screens' fused GPU scan still aligns leading values only.
+   windows of 12 to 32 values every half window (at most 24 windows, further apart on longer
+   columns). The width is the shortest block that could pass the margin at the column's
+   precision, so a block of about 1.5 windows (18 precise values, 48 coarse ones) is found
+   wherever it starts in the column. A column takes the precision of its finest cells; a run of 20 or more cells written
+   with fewer decimals (whole numbers under three-decimal values), or a shorter run that makes up
+   at least half the column (the data above an `=AVERAGE` cell), is also matched on its own, at
+   its own precision, and its hits carry `extra.block_precision`. The corpus screens' fused GPU
+   scan does both as well, on columns but not on rows, over every indexed stream; it aligns the
+   leading 64 values instead of 200, and its GPU stage takes about 3 times as long as with
+   leading values only.
 5. **Stage C** is order-free: sorted observed clusters against sorted stream windows, screened
    by standardised skewness and kurtosis. It catches shuffled or sorted data, and is the only
    stage for raster images.

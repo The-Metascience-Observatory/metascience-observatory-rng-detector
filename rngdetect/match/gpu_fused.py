@@ -1,6 +1,7 @@
 """Fused Triton kernel for the coarse correlation scan at corpus scale.
 
-The scan correlates the leading m <= 64 values of each query sequence with every window of every
+The scan correlates the leading m <= 64 values of each query sequence, and sliding windows of 12 to 32
+values further down it (`prepare_windows`), with every window of every
 indexed stream (32k streams x 16k offsets = 5e8 windows per query). Done with dense matrix
 products it is memory bound: each query produces 5e8 correlations that are written out, then
 thresholded. This kernel computes the three window sums (dot with the centred query, sum and sum
@@ -136,6 +137,46 @@ class FusedCorrelation:
         if nrm <= 0:
             return None
         return yc / nrm, w, m, r_threshold(values[:m][w > 0], precision)
+
+    @staticmethod
+    def prepare_windows(values: np.ndarray, precision: float, clip_mask, need_bits: float, scan_bits: float):
+        """The sliding windows of one sequence (`ordered.scan_windows`), for blocks that do not start the
+        column: (starts, lengths, centred unit-norm rows, point masks, r thresholds), or None. Kept as
+        compact arrays because a unit can hold tens of thousands of sequences. `need_bits` (search plus
+        margin) sets the window width; `scan_bits` is log2 of the stream windows tried: a narrow window
+        over values with little spread, which that many windows would pass by chance, is widened."""
+        from .ordered import SCAN_WINDOW, scan_width, scan_windows
+        n = len(values)
+        keep = ~clip_mask(values)
+        rows: dict[tuple[int, int], tuple] = {}
+        for start, m in scan_windows(n, scan_width(values, precision, need_bits))[1:]:
+            while True:
+                w = keep[start:start + m]
+                y = values[start:start + m][w]
+                ok = len(y) >= 8 and len(np.unique(y)) >= 3
+                thr = r_threshold(y, precision) if ok else 2.0
+                wide = min(SCAN_WINDOW, n)
+                chance = (len(y) - 2) / 2 * -math.log2(1.0 - thr * thr) if ok else 0.0
+                if chance >= scan_bits or m >= wide:
+                    break
+                m = min(wide, 2 * m)
+                start = min(start, n - m)
+            if not ok or (start, m) in rows:
+                continue
+            yc = np.where(w, values[start:start + m] - y.mean(), 0.0)
+            nrm = float(np.sqrt(yc @ yc))
+            if nrm > 0:
+                rows[(start, m)] = (yc / nrm, w, thr)
+        if not rows:
+            return None
+        M = max(m for _, m in rows)
+        Y = np.zeros((len(rows), M), dtype=np.float16)
+        W = np.zeros((len(rows), M), dtype=bool)
+        for k, ((_, m), (yc, w, _)) in enumerate(rows.items()):
+            Y[k, :m] = yc
+            W[k, :m] = w
+        return (np.array([s for s, _ in rows], dtype=np.int32), np.array([m for _, m in rows], dtype=np.int32), Y, W,
+                np.array([t for _, _, t in rows.values()], dtype=np.float32))
 
     def scan(self, preps: list[tuple], max_per_query: int = MAX_PER_QUERY) -> list[list[tuple[float, int, int]]]:
         """For each prepared query: [(r, stream id, offset)] best first, at most max_per_query."""

@@ -14,6 +14,14 @@ def index_dir() -> Path:
     return Path.home() / ".cache" / "rngdetect" / "index"
 
 
+def date_index_dir() -> Path:
+    """Where the optional date-seed index lives (`build-index --date-seeds`): beside the main index."""
+    env = os.environ.get("RNGDETECT_DATE_INDEX")
+    if env:
+        return Path(env).expanduser()
+    return index_dir().parent / "index_dates"
+
+
 # Raw stream length kept per (generator, family, alignment, seed).
 RAW_LENGTH = 16_000
 # Number of leading positions of each stream that are fingerprinted for stage A lookup.
@@ -59,6 +67,20 @@ NATIVE_GENERATORS = {
 # in the same 110k-article set; not worth screening by default.
 OPT_IN_GENERATORS = ("vba_",)
 NATIVE_EXTRA_BITS = 1.0
+
+# Date seeds (generators/seeds.date_seeds): off by default. They live in a second
+# index, built with `build-index --date-seeds` and searched only when a screening command is given
+# --date-seeds, as a second pass whose results are kept apart from the main ones. Only the generators
+# whose users were seen to type dates, and only the first DATE_SEED_LENGTH draws: the coarse scan's time grows with streams x draws, and at the
+# main index's 16,000 draws these 52,596 streams would more than double it. The pass is a second
+# family of tests, so it pays DATE_EXTRA_BITS of margin.
+DATE_SEED_STREAMS = ("numpy_pcg64:normal", "numpy_pcg64:uniform",
+                     "numpy_legacy:normal:even", "numpy_legacy:normal:odd", "numpy_legacy:uniform",
+                     "r_mt:normal:even", "r_mt:normal:odd", "r_mt:uniform",
+                     "python_random:uniform")
+DATE_SEED_LENGTH = 4_000
+DATE_SEED_YEARS = (2020, 2027)
+DATE_EXTRA_BITS = 1.0
 
 # Images above this are not decoded. The raster reader's working arrays take 30-40 bytes per pixel,
 # so a 100-megapixel scan cost a worker 3-4 GB. 50 MP covers a US-letter page scanned at 700 dpi.

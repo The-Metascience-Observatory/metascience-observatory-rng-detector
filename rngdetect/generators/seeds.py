@@ -41,3 +41,19 @@ def decoy_seeds(n: int, rng_seed: int = 20261108) -> list[int]:
             taken.add(s)
             out.append(s)
     return out
+
+
+def date_seeds(first_year: int = 2020, last_year: int = 2027) -> list[int]:
+    """Calendar dates typed as a seed: every day of first_year..last_year as YYYYMMDD and as YYMMDD
+    (20250909 and 250909), without the default seeds. Indexed only on request: see config.DATE_SEED_STREAMS."""
+    from datetime import date, timedelta
+    taken = set(default_seeds())
+    out: list[int] = []
+    d, end = date(first_year, 1, 1), date(last_year, 12, 31)
+    while d <= end:
+        for s in (d.year * 10000 + d.month * 100 + d.day, (d.year % 100) * 10000 + d.month * 100 + d.day):
+            if s not in taken:
+                taken.add(s)
+                out.append(s)
+        d += timedelta(days=1)
+    return out

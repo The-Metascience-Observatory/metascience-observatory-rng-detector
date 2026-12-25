@@ -250,7 +250,7 @@ def parse_sheet_shard(task: tuple) -> dict:
                         continue
                     b = str(min(len(s) // 10 * 10, 100))
                     st["len_hist"][b] = st["len_hist"].get(b, 0) + 1
-                    prep = prepare_sequence(s.values, s.precision, index)
+                    prep = prepare_sequence(s.values, s.precision, index, s.provenance.axis)
                     if prep is None:
                         continue
                     st["eligible"] += 1

@@ -10,11 +10,13 @@ Layout of one run:
 Three stages per shard, pipelined across shards:
 1. CPU worker (`parse_shard`): parse the shard, extract table sequences, drop those that cannot
    reach the evidence bar even with a perfect match, and prepare each remaining sequence's
-   fingerprint key ranges and, for coarse sequences, its correlation-scan prefix.
+   fingerprint key ranges and, for coarse sequences, its correlation-scan prefix and sliding windows
+   (for blocks that start further down). Runs of values coarser than the rest of a column are
+   prepared separately at their own precision.
 2. Main process, which owns the GPU: stage A fingerprint lookup for every sequence
    (index/gpu_lookup.py, identical candidates to StreamIndex.query, ~0.05 ms per sequence) and the
    coarse correlation scan for coarse sequences (match/gpu_fused.py, every window of every
-   indexed stream, ~0.7 ms per sequence). Coarse means fewer than half the 4-windows can be
+   indexed stream, ~0.7 ms per leading prefix, less per sliding window). Coarse means fewer than half the 4-windows can be
    fingerprinted, the same rule as `match_ordered`.
 3. CPU worker (`verify_shard`): exact float64 verification and block growth of the candidates
    (`verify_candidate`), then a full scan of a matched seed's streams for the other columns of the
@@ -29,12 +31,14 @@ from __future__ import annotations
 
 import gzip
 import json
+import math
 import multiprocessing as mp
 import os
 import time
 import traceback
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -139,20 +143,48 @@ def max_excess_bits(values: np.ndarray, precision: float, n_streams: int, L: int
     return ordered_bits(values, tol, len(values)) - search_bits(n_streams, L, 1)
 
 
-def prepare_sequence(values: np.ndarray, precision: float, index):
+class Scan(NamedTuple):
+    """What the GPU stage tries on one sequence besides its fingerprints: the leading values and the
+    sliding windows of a coarse sequence, and the same for each run of coarser values in it."""
+    lead: tuple | None                 # FusedCorrelation.prepare
+    windows: tuple | None              # FusedCorrelation.prepare_windows
+    runs: list                         # (start, end, precision, fingerprint keys, lead, windows)
+
+
+def prepare_sequence(values: np.ndarray, precision: float, index, axis: str = "column"):
     """The GPU query preparations of one sequence, for the three parse stages: (fingerprint key ranges,
-    correlation-scan prefix or None, coarse). None when even a perfect match of every point could not
+    `Scan` or None, coarse). None when even a perfect match of every point could not
     reach the evidence bar, so the sequence is not worth matching. Coarse (fewer than half the 4-windows
-    can be fingerprinted, the rule of `match_ordered`) sequences get the correlation scan."""
+    can be fingerprinted, the rule of `match_ordered`) sequences get the correlation scan. Runs of values
+    coarser than the rest of the column (`ordered.coarse_runs`) are prepared on their own as well. Sheet
+    and table rows (`axis` 'row') get the leading values only: a row crosses variables with their own
+    units and decimals, and windows over rows were 70% of the added GPU time (2026-12-24)."""
     from ..index.gpu_lookup import prepare_fraction
     from ..match import evidence
+    from ..match.evidence import search_bits
     from ..match.gpu_fused import FusedCorrelation
-    from ..match.ordered import COARSE_FRACTION, clip_mask
-    if max_excess_bits(values, precision, index.n_streams, index.raw_length) < evidence.MARGIN_BITS:
+    from ..match.ordered import COARSE_FRACTION, clip_mask, coarse_runs
+    NS, L = index.n_streams, index.raw_length
+    if max_excess_bits(values, precision, NS, L) < evidence.MARGIN_BITS:
         return None
-    fp, usable = prepare_fraction(values, precision)
-    coarse = usable < COARSE_FRACTION
-    return fp, FusedCorrelation.prepare(values, precision, clip_mask) if coarse else None, coarse
+    scan_bits = search_bits(NS, L, 1)
+
+    def part(v, prec):
+        fp, usable = prepare_fraction(v, prec)
+        if usable >= COARSE_FRACTION:
+            return fp, None, None, False
+        return (fp, FusedCorrelation.prepare(v, prec, clip_mask),
+                None if axis == "row" else
+                FusedCorrelation.prepare_windows(v, prec, clip_mask, scan_bits + evidence.MARGIN_BITS, scan_bits), True)
+
+    fp, lead, windows, coarse = part(values, precision)
+    runs = []
+    for p, q, prec in coarse_runs(values, precision) if axis != "row" else ():
+        v = values[p:q]
+        if np.ptp(v) > 0 and max_excess_bits(v, prec, NS, L) >= evidence.MARGIN_BITS:
+            runs.append((p, q, prec, *part(v, prec)[:3]))
+    scan = Scan(lead, windows, runs) if lead is not None or windows is not None or runs else None
+    return fp, scan, coarse
 
 
 def _init(index_dir: str | None, margin: float, nice: int) -> None:
@@ -214,7 +246,7 @@ def parse_shard(task: tuple) -> dict:
                 st["sequences"] += 1
                 b = str(min(len(s) // 10 * 10, 100))
                 st["len_hist"][b] = st["len_hist"].get(b, 0) + 1
-                prep = prepare_sequence(s.values, s.precision, index)
+                prep = prepare_sequence(s.values, s.precision, index, s.provenance.axis)
                 if prep is None:
                     continue
                 st["eligible"] += 1
@@ -242,24 +274,78 @@ def gpu_candidates(seqs: list[tuple], fp, fused) -> tuple[list, list]:
     for c0 in range(0, len(seqs), GPU_BATCH):
         part = seqs[c0:c0 + GPU_BATCH]
         fp_c += fp.query_batch([s[4] for s in part])
-        idx = [i for i, s in enumerate(part) if s[5] is not None]
-        got = fused.scan([part[i][5] for i in idx]) if idx else []
-        cc = [[] for _ in part]
-        for i, g in zip(idx, got):
-            cc[i] = g
-        corr_c += cc
+        corr_c += _scan_candidates(part, fp, fused)
     return fp_c, corr_c
+
+
+def _scan_candidates(part: list[tuple], fp, fused) -> list[list[tuple]]:
+    """Per sequence: (strength, stream id, offset, extra search bits, run, window) from the correlation
+    scan and from its coarser runs. `run` is None or (start, end, precision); the offset and the window
+    (start, end; None unless a sliding window found it) count from the run's start. Extra bits pay for the choices made beyond the leading values: which window, which run, and for
+    a fingerprint inside a run its position. Leading values cost nothing extra, as before windows existed."""
+    from ..match.gpu_fused import MAX_PER_QUERY
+    out: list[list[tuple]] = [[] for _ in part]
+    preps, owner = [], []              # owner: (sequence, run, base bits, window start or None, its length, windows, kept points)
+    run_fp, run_owner = [], []
+    for i, s in enumerate(part):
+        scan = s[5]
+        if scan is None:
+            continue
+        n = len(s[1])
+        pieces = [(None, 0.0, scan.lead, scan.windows)]
+        for p, q, prec, keys, lead, windows in scan.runs:
+            pieces.append(((p, q, prec), math.log2(n / (q - p)), lead, windows))
+            run_fp.append(keys)
+            run_owner.append((i, (p, q, prec), math.log2(n)))
+        for run, base, lead, windows in pieces:
+            if lead is not None:
+                preps.append(lead)
+                owner.append((i, run, base, None, 0, 0, 0))
+            if windows is not None:
+                starts, lengths, Y, W, thr = windows
+                for k in range(len(starts)):
+                    m = int(lengths[k])
+                    preps.append((Y[k, :m], W[k, :m], m, float(thr[k])))
+                    owner.append((i, run, base, int(starts[k]), m, len(starts), int(W[k, :m].sum())))
+    if run_fp:
+        for (i, run, extra), cands in zip(run_owner, fp.query_batch(run_fp)):
+            out[i].extend((c[0], c[1], c[2], extra, run, None) for c in cands[:MAX_PER_QUERY])
+    leading: dict[tuple, set] = {}
+    windowed: dict[tuple, dict] = {}
+    # GPU_BATCH queries a call: they share one candidate buffer, and one full of windows would overflow it
+    found = [g for c0 in range(0, len(preps), GPU_BATCH) for g in fused.scan(preps[c0:c0 + GPU_BATCH])]
+    for (i, run, base, start, m, k, kept), got in zip(owner, found):
+        if start is None:
+            out[i].extend((r, sid, off, base, run, None) for r, sid, off in got)
+            leading.setdefault((i, run), set()).update((sid, off) for _, sid, off in got)
+            continue
+        best = windowed.setdefault((i, run), {})
+        for r, sid, off in got:        # windows differ in length, so rank by how rare the correlation is
+            rare = (kept - 2) / 2 * -math.log2(max(1.0 - r * r, 1e-7))
+            key = (sid, off - start)
+            if rare > best.get(key, (0.0,))[0]:
+                best[key] = (rare, base + math.log2(k), (start, start + m))
+    for (i, run), best in windowed.items():
+        seen = leading.get((i, run), ())
+        top = sorted(((rare, sid, off, extra, run, win) for (sid, off), (rare, extra, win) in best.items()
+                      if (sid, off) not in seen), key=lambda t: -t[0])
+        out[i].extend(top[:MAX_PER_QUERY])
+    return out
 
 
 # ------------------------------------------------------------------ stage 3 (CPU worker)
 OTHER_COLUMNS_MAX = 300   # per matched article: columns given the full scan of the matched seed's streams
 OTHER_COLUMNS_SECONDS = 300   # per unit: time for those full scans; columns left over are counted
+# A long column whose blocks fit but fail the evidence test is regrown from every start (`verify_candidate`):
+# single files took hours and held a worker each. A real match grows in one pass, well inside the limit.
+CANDIDATE_SECONDS = 60        # per candidate stream; blocks found before the limit are kept
+CANDIDATES_SECONDS = 1800     # per unit: candidates left over are counted
 
 
 def verify_shard(task: tuple) -> dict:
     shard, seqs, fp_c, corr_c = task
     from ..match.evidence import search_bits
-    from ..match.ordered import MAX_CANDIDATES, _dedupe, scan_streams, verify_candidate
+    from ..match.ordered import MAX_CANDIDATES, _dedupe, scan_streams, shift_block, verify_candidate
     from ..report.schema import hit_from_block
     from ..sources.model import Provenance, Sequence
     index = _W["index"]
@@ -272,6 +358,20 @@ def verify_shard(task: tuple) -> dict:
     matched: set[int] = set()
     n_err = 0
     first_err = None
+    n_cut = n_left = 0                 # candidates stopped at their limit; candidates never reached
+    unit_deadline = t0 + CANDIDATES_SECONDS
+
+    def verify(values, prec, sid, off, search):
+        nonlocal n_cut, n_left
+        now = time.time()
+        if now > unit_deadline:
+            n_left += 1
+            return []
+        deadline = min(now + CANDIDATE_SECONDS, unit_deadline)
+        found = verify_candidate(values, prec, index.stream(sid), off, sid, search, deadline=deadline)
+        n_cut += time.time() > deadline
+        return found
+
     for i, (art, values, prec, prov, _, _) in enumerate(seqs):
         p = dict(prov)
         p["bbox"] = tuple(p["bbox"]) if p.get("bbox") else None     # PDF figures: the family's extent on the page
@@ -282,9 +382,21 @@ def verify_shard(task: tuple) -> dict:
             search = search_bits(NS, L, len(values))
             blocks = []
             for _, sid, off in fp_c[i][:MAX_CANDIDATES]:
-                blocks.extend(verify_candidate(s.values, prec, index.stream(sid), off, sid, search))
-            for _, sid, off in corr_c[i]:
-                blocks.extend(verify_candidate(s.values, prec, index.stream(sid), off, sid, corr_search))
+                blocks.extend(verify(s.values, prec, sid, off, search))
+            for _, sid, off, extra, run, window in corr_c[i]:
+                p, q, run_prec = run or (0, len(s.values), prec)
+                part = s.values[p:q]
+                found = verify(part, run_prec, sid, off, corr_search + extra)
+                if not found and window is not None:
+                    # The tolerance has a term in the values' range, and assay standards or an outlier far
+                    # from the window can make it too wide for a short block to pass. Look again at the
+                    # window with one length either side, for one more bit.
+                    a, b = window
+                    lo, hi = max(0, 2 * a - b), min(len(part), 2 * b - a)
+                    if hi - lo < len(part) and np.ptp(part[lo:hi]) < np.ptp(part):
+                        found = [shift_block(x, lo, None) for x in
+                                 verify(part[lo:hi], run_prec, sid, off + lo, corr_search + extra + 1)]
+                blocks.extend(found if run is None else [shift_block(x, p, run_prec) for x in found])
             for b in _dedupe(blocks):
                 hits.append(_hit_record(hit_from_block(s, b, index), s, shard))
                 seeds_by_article.setdefault(art, set()).add(index.seed(b.stream_id))
@@ -320,7 +432,7 @@ def verify_shard(task: tuple) -> dict:
     return {"shard": shard, "hits": hits, "verify_seconds": round(time.time() - t0, 2), "verify_errors": n_err,
             "fp_candidates": int(sum(len(c) for c in fp_c)), "corr_candidates": int(sum(len(c) for c in corr_c)),
             "other_columns_skipped": n_other_skipped, "other_columns_timed_out": n_other_timed_out,
-            "verify_error_first": first_err}
+            "verify_error_first": first_err, "candidates_cut": n_cut, "candidates_left": n_left}
 
 
 def list_shards(corpus: Path, only: list[str] | None = None) -> list[Path]:
@@ -356,13 +468,34 @@ def mem_available_gb() -> float:
     return float("inf")
 
 
+def _markers(tdir: Path) -> tuple[set[str], set[str]]:
+    """The units with a .done file and those with a .gpu_faults file in `tdir`, from one listing."""
+    done: set[str] = set()
+    faulted: set[str] = set()
+    with os.scandir(tdir) as it:
+        for e in it:
+            n = e.name
+            if n.endswith(".done"):
+                done.add(n[:-5])
+            elif n.endswith(".gpu_faults"):
+                faulted.add(n[:-11])
+    return done, faulted
+
+
 def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: str, run_info: dict,
               jobs: int | None = None, index_dir: Path | None = None, margin: float = CORPUS_MARGIN,
-              gpu: bool = True, nice: int = 10, log=print, on_unit_done=None) -> dict:
+              gpu: bool = True, nice: int = 10, log=print, on_unit_done=None,
+              done_from: list[Path] | None = None, max_tasks_per_worker: int | None = None) -> dict:
     """The three-stage pipeline over named work units. `parse_fn(task)` runs in a CPU worker and returns
     {'shard', 'stats', 'seqs'} like `parse_shard`; results go to <out>/<subdir>/<unit>.jsonl|.stats.json|.done.
     `on_unit_done(shard, stats, hits)` runs in the main process after a unit's hits are written and
-    before its .done file (corpus/pmc_pdfs.py keeps the PDFs of hits and clears its spool there)."""
+    before its .done file (corpus/pmc_pdfs.py keeps the PDFs of hits and clears its spool there).
+    `done_from`: earlier run dirs whose <subdir>/<unit>.done files also count as done, so a run can go on
+    in a new folder (archive screen, 2026-12-18: ext4 without large_dir refuses new names in a folder
+    of ~7.4 million entries, "index full, reach max htree level")
+    `max_tasks_per_worker`: replace each CPU worker after this many units (loose supplementary screen,
+    2026-12-20: PDF and Word parsing grew ten workers to 15 GB over 5 hours, and the memory guard then
+    held the run to one unit at a time). None keeps workers for the whole run."""
     from ..index.lookup import StreamIndex
     from ..match import evidence
     from ..provenance import now_iso, stamp
@@ -371,7 +504,12 @@ def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: s
     tdir.mkdir(parents=True, exist_ok=True)
     jobs = jobs or max(1, (os.cpu_count() or 4) // 2 - 2)
     paths = units                  # every unit; todo_paths are those without a .done file
-    todo_paths = [u for u in units if not (tdir / (u[0] + ".done")).exists()]
+    # One listing of the output folder, not one lookup per unit: with millions of units a restart
+    # spent 1-2 hours on per-file checks before screening resumed (archive screen, 2026-12-16).
+    done, faulted = _markers(tdir)
+    for d in done_from or ():
+        done |= _markers(Path(d) / subdir)[0]
+    todo_paths = [u for u in units if u[0] not in done]
     index = StreamIndex(index_dir)
     evidence.set_margin(margin)
     if nice:
@@ -380,7 +518,7 @@ def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: s
         except OSError:
             pass
     faults = {u[0]: int((tdir / f"{u[0]}.gpu_faults").read_text() or 0)
-              for u in todo_paths if (tdir / f"{u[0]}.gpu_faults").exists()}
+              for u in todo_paths if u[0] in faulted}
     cpu_only = {u for u, n in faults.items() if n >= GPU_FAULT_LIMIT}
     if cpu_only:
         log(f"{len(cpu_only)} unit(s) faulted the GPU {GPU_FAULT_LIMIT}x: screening them without it "
@@ -401,11 +539,14 @@ def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: s
     totals = {"articles": 0, "sequences": 0, "eligible": 0, "hits": 0, "shards": 0, "errors": 0}
     t0 = time.time()
     ctx = mp.get_context("spawn")
-    with ctx.Pool(jobs, initializer=_init, initargs=(str(index.path), margin, nice)) as pool:
+    with ctx.Pool(jobs, initializer=_init, initargs=(str(index.path), margin, nice),
+                  maxtasksperchild=max_tasks_per_worker) as pool:
         # A worker killed from outside (earlyoom, the OOM killer) is replaced by the pool, but the unit
         # it held never reports back and the loop below would wait for it for ever. The workers are
-        # never replaced otherwise, so a changed set of pids means a unit was lost.
-        worker_pids = {w.pid for w in pool._pool}
+        # never replaced otherwise, so a changed set of pids means a unit was lost. With
+        # max_tasks_per_worker a worker also leaves on purpose, with exit code 0; only a nonzero exit
+        # (killed by a signal, or a crash) counts as lost.
+        workers = {w.pid: w for w in pool._pool}
         last_check = time.time()
         it = iter(todo_paths)
         parsing: list = []
@@ -494,7 +635,8 @@ def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: s
                 v = r.get()
                 hits = v["hits"]
                 st.update({k: v[k] for k in ("verify_seconds", "verify_errors", "fp_candidates", "corr_candidates",
-                                             "other_columns_skipped", "other_columns_timed_out")})
+                                             "other_columns_skipped", "other_columns_timed_out",
+                                             "candidates_cut", "candidates_left")})
                 if v.get("verify_error_first"):
                     st["verify_error_first"] = v["verify_error_first"]
                     log(f"  {shard}: {v['verify_errors']} sequence(s) failed in verification, first: {v['verify_error_first']}")
@@ -526,9 +668,13 @@ def run_units(out_dir: Path, units: list[tuple[str, tuple]], parse_fn, subdir: s
                 time.sleep(0.05)
                 if time.time() - last_check > 2:
                     last_check = time.time()
-                    if not worker_pids <= {w.pid for w in pool._pool}:
+                    live = {w.pid: w for w in pool._pool}
+                    gone = [w for pid, w in workers.items() if pid not in live]
+                    if any(w.exitcode not in (0, None) for w in gone):
                         raise WorkerLost(f"a worker process was killed (out of memory?) after {totals['shards']} units; "
                                          "its unit has no .done file, so a rerun resumes it")
+                    # recycled workers are dropped; one not yet reaped is kept and checked again
+                    workers = {**{w.pid: w for w in gone if w.exitcode is None}, **live}
     totals["seconds"] = round(time.time() - t0, 1)
     if gpu_dead:
         raise GpuFault(f"CUDA context lost on unit {gpu_dead[0]} after {totals['shards']} units; rerun to resume")
