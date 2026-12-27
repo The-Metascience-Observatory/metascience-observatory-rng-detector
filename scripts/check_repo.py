@@ -74,6 +74,16 @@ elif decision and decision != "pending" and repos:
 xml = next(iter(sorted(glob.glob(str(F / "*.xml")))), None)
 article = norm(" ".join(ET.parse(xml).getroot().itertext())) if xml else ""
 
+if triage.exists() and verdict == "borderline":
+    from rngdetect.report import competing_hypotheses as _ch
+    alt_state, alt_errs = _ch.check_alternative_note(t, context_label="borderline triage note")
+    if alt_state == "ok":
+        check(True, "borderline triage note records a tested alternative explanation")
+    elif alt_state == "missing":
+        check(False, alt_errs[0], "warn")
+    elif alt_state == "invalid":
+        check(False, "; ".join(alt_errs), "BAD")
+
 for R in repos:
     print("repo:", R.name)
     check(re.fullmatch(r"[A-Za-z0-9]+(-[A-Za-z0-9]+)*-(19|20)\d\d-PMC\d+-" + re.escape(F.name) + r"-[a-z0-9]+(-[a-z0-9]+){0,4}", R.name)
@@ -152,6 +162,18 @@ for R in repos:
             groups = sum(1 for g in scored["groups"] if g["tier"] in ("detector", "extension"))
             check(seeds <= max(groups, 1), f"replay.py seeds a generator {seeds} times for {groups} counted groups "
                   "(seed once and draw in order where the stream allows)", "warn")
+        from rngdetect.report import competing_hypotheses as _ch
+        if _ch.has_not_counted_rows(R / "claims.csv") and (R / "recipe.md").exists():
+            rec_state, rec_errs = _ch.check_alternative_note(
+                (R / "recipe.md").read_text(encoding="utf-8", errors="replace"),
+                context_label="recipe.md (with not_counted rows in claims.csv)",
+            )
+            if rec_state == "ok":
+                check(True, "recipe.md records a tested alternative explanation for not_counted rows")
+            elif rec_state == "missing":
+                check(False, rec_errs[0], "warn")
+            elif rec_state == "invalid":
+                check(False, "; ".join(rec_errs), "BAD")
     widest = max([l.count("|") - 1 for l in lines if l.startswith("|") and "rngdetect-kit" not in l] + [0])
     check(widest <= 12, f"widest markdown table {widest} columns (target about 10)", "warn")
     check(not (R / ".github").exists(), "no .github/")
