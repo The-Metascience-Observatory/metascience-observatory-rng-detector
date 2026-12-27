@@ -28,7 +28,7 @@ from pathlib import Path
 
 from .. import config
 from ..sources import registry
-from .europepmc import _W, prepare_sequence, run_units
+from .europepmc import AXIS_ORDER, _W, prepare_sequence, run_units
 from .pmc_sheets import FILE_TIMEOUT, SEQ_MAX_VALUES, UNIT_SEQS_MAX, UNIT_VALUES_MAX, extract_isolated
 
 SET_MARGIN = 30.0            # 10 + log2(1e6 sequences): the default for a set of a few thousand files
@@ -48,7 +48,7 @@ def _extract(path, max_rows, engine):
     if suf in registry._TABULAR:
         from ..sources import tabular
         return tabular.extract(path, max_rows=max_rows, raise_errors=True, engine=engine,
-                               max_row_seqs=config.ROW_SEQS_PER_FILE)
+                               max_row_seqs=config.ROW_SEQS_PER_FILE, column_pairs=registry.column_pairs())
     if suf in getattr(registry, "_DOCX", ()):
         from ..sources import docx_tables
         return docx_tables.extract(path, raise_errors=True)
@@ -147,9 +147,10 @@ def parse_file(task: tuple) -> dict:
                 st["errors"].append(err[:300])
                 st["file_error"] = err[:300]
             n_rows = n_values = 0
-            for s in sorted(found, key=lambda q: q.provenance.axis == "row"):          # columns first
+            for s in sorted(found, key=lambda q: AXIS_ORDER.get(q.provenance.axis, 0)):          # columns first
                 st["sequences"] += 1
-                if keep_all:
+                keep = keep_all and s.provenance.axis != "column-pair"      # derived values are not the file's own
+                if keep:
                     cal = s.calibration
                     all_seqs.append({"values": s.values, "precision": s.precision,
                                      "provenance": s.provenance.to_dict(), "role_hint": s.role_hint,
@@ -178,7 +179,7 @@ def parse_file(task: tuple) -> dict:
                     continue
                 st["eligible"] += 1
                 st["coarse"] += prep[2]
-                if keep_all:
+                if keep:
                     all_seqs[-1]["matched"] = True
                 prov = s.provenance.to_dict()
                 ex = dict(prov.get("extra") or {})
@@ -212,6 +213,7 @@ def run(out_dir: Path, roots: list[Path], jobs: int | None = None, index_dir: Pa
     units = [(_safe_name(str(f)), (_safe_name(str(f)), paper, str(f), max_rows, timeout)) for paper, f in files]
     info = {"corpus": [str(r) for r in roots], "source": "file set", "n_files": len(units),
             "n_papers": len({p for p, _ in files}), "max_rows": max_rows, "file_timeout": timeout,
-            "exts": sorted(exts) if exts else None, "min_bytes": min_bytes, "max_bytes": max_bytes}
+            "exts": sorted(exts) if exts else None, "min_bytes": min_bytes, "max_bytes": max_bytes,
+            "column_pairs": registry.column_pairs()}
     return run_units(Path(out_dir), units, parse_file, "files", info, jobs=jobs, index_dir=index_dir,
                      margin=margin, gpu=gpu, nice=nice, log=log, done_from=done_from)

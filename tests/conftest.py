@@ -58,6 +58,7 @@ def _raster_off_after_each_test():
     yield
     from rngdetect.sources import registry
     registry.set_raster(False)
+    registry.set_column_pairs(False)
 
 
 @pytest.fixture(scope="session")

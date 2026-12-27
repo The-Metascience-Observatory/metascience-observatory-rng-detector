@@ -43,5 +43,5 @@ def test_screen_gpu_flag_falls_back(no_cuda, monkeypatch, capsys, tmp_path):
     a = SimpleNamespace(gpu=True, matchers="auto", out=None, margin_bits=None, inputs=[tmp_path / "x.csv"],
                         index=None, deep=False, verbose=False, raster=False)
     cli.cmd_screen(a)
-    assert calls == [False] and a.matchers == "ordered,sorted,trend"
+    assert calls == [False] and a.matchers == "ordered,sorted,trend,column-pairs"
     assert "--gpu ignored" in capsys.readouterr().err

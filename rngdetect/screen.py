@@ -15,7 +15,7 @@ import numpy as np
 
 from . import config
 from .index.lookup import StreamIndex
-from .match.ordered import match_ordered, scan_streams
+from .match.ordered import charge, match_ordered, scan_streams
 from .match.sorted_match import match_sorted
 from .match.jitter import settle_jitter_blocks
 from .match.scoring import corroborate
@@ -23,6 +23,7 @@ from .match.paired import MAX_OFFSET as PAIRED_MAX_OFFSET, MIN_POINTS as PAIRED_
 from .match.trend import match_trend_many
 from .report.schema import Hit, hit_from_block, hit_from_paired, hit_from_sorted, hit_from_trend
 from .sources import registry
+from .sources import column_pairs
 from .sources.model import Sequence
 
 SORTED_MIN_POINTS = 12
@@ -61,7 +62,7 @@ def _plausible(s: Sequence) -> bool:
     return s.provenance.extra.get("plausible", True) is not False
 
 
-ALL_MATCHERS = ("ordered", "sorted", "trend", "paired")
+ALL_MATCHERS = ("ordered", "sorted", "trend", "paired", "column-pairs")
 
 
 def native_suffix(file: str) -> str:
@@ -107,13 +108,13 @@ def _native_pass(seqs, index, done, hits, seeds_by_page, matchers, deep, backend
             if s.ordered and "ordered" in matchers:
                 t0 = time.time()
                 coarse = no_coarse if limited and spent > NATIVE_COARSE_BUDGET_S else ids
-                for b in match_ordered(s, index, restrict_streams=ids, coarse_streams=coarse, backend=backend):
+                for b in charge(s, match_ordered(s, index, restrict_streams=ids, coarse_streams=coarse, backend=backend)):
                     found.append(hit_from_block(s, b, index))
                     seeds_by_page[_page_key(s)].add(index.seed(b.stream_id))
                 spent += time.time() - t0
             was_ordered = bool(found)
             cap = SORTED_MAX_POINTS if s.ordered else SORTED_MAX_POINTS_UNORDERED
-            if not found and "sorted" in matchers and SORTED_MIN_POINTS <= len(s) <= cap:
+            if not found and s.provenance.axis != column_pairs.AXIS and "sorted" in matchers and SORTED_MIN_POINTS <= len(s) <= cap:
                 full = deep or backend is not None          # every offset on the GPU; the CPU keeps the cap
                 for h in match_sorted(s, index, stream_ids=ids, max_offset=None if full else SORTED_MAX_OFFSET,
                                       rel_resid=2e-3 if not s.ordered else 1e-4, backend=backend):
@@ -133,7 +134,8 @@ def screen_sequences(seqs: list[Sequence], index: StreamIndex, deep: bool = Fals
     """Run the matching logic over the sequences of one file. `matchers` selects the passes:
     'ordered' (fingerprints, coarse scan, known-seed scans), 'sorted' (order-free) and
     'trend' (polynomial trend plus noise) and 'paired' (x, y scatter points matched as pairs when
-    drawing order is lost, e.g. raster images). Hits are appended to `hits` as they are found, so a
+    drawing order is lost, e.g. raster images). 'column-pairs' acts earlier, in `screen_file`: the reader
+    adds differences and ratios of neighbouring columns, which get the ordered passes only. Hits are appended to `hits` as they are found, so a
     caller that passes its own list still has them if the file's time limit ends the run."""
     seqs = [s for s in seqs if _plausible(s)]
     backend = None
@@ -151,7 +153,7 @@ def screen_sequences(seqs: list[Sequence], index: StreamIndex, deep: bool = Fals
     for i, s in enumerate(seqs):
         if not s.ordered or "ordered" not in matchers:
             continue
-        blocks = match_ordered(s, index, coarse_streams=coarse_ids, backend=backend)
+        blocks = charge(s, match_ordered(s, index, coarse_streams=coarse_ids, backend=backend))
         for b in blocks:
             hits.append(hit_from_block(s, b, index))
             seeds_by_page[_page_key(s)].add(index.seed(b.stream_id))
@@ -168,10 +170,10 @@ def screen_sequences(seqs: list[Sequence], index: StreamIndex, deep: bool = Fals
             continue
         ids = index.stream_ids_for_seeds(seeds)
         if s.ordered and "ordered" in matchers:
-            for b in scan_streams(s, index, ids, backend=backend):
+            for b in charge(s, scan_streams(s, index, ids, backend=backend)):
                 hits.append(hit_from_block(s, b, index))
                 done.add(i)
-        if i not in done and i not in native_sorted and len(s) >= config.MIN_POINTS and "sorted" in matchers:
+        if i not in done and i not in native_sorted and s.provenance.axis != column_pairs.AXIS and len(s) >= config.MIN_POINTS and "sorted" in matchers:
             for h in match_sorted(s, index, stream_ids=ids, rel_resid=2e-3 if not s.ordered else 1e-4, backend=backend):
                 hits.append(hit_from_sorted(s, h, index))
                 done.add(i)
@@ -179,7 +181,8 @@ def screen_sequences(seqs: list[Sequence], index: StreamIndex, deep: bool = Fals
     # pass 3: order-free matching on the shortlist seeds (all streams if deep)
     for i, s in enumerate(seqs):
         cap = SORTED_MAX_POINTS if s.ordered else SORTED_MAX_POINTS_UNORDERED
-        if i in done or i in native_sorted or not (SORTED_MIN_POINTS <= len(s) <= cap) or "sorted" not in matchers:
+        if (i in done or i in native_sorted or not (SORTED_MIN_POINTS <= len(s) <= cap) or "sorted" not in matchers
+                or s.provenance.axis == column_pairs.AXIS):
             continue
         rel = 2e-3 if not s.ordered else 1e-4
         for h in match_sorted(s, index, stream_ids=None if deep else short_ids,
@@ -191,7 +194,7 @@ def screen_sequences(seqs: list[Sequence], index: StreamIndex, deep: bool = Fals
     # the GPU or --deep (one batched convolution per sequence), the shortlist seeds otherwise.
     if "trend" in matchers:
         trend_ids = all_ids if (gpu or deep) else short_ids
-        todo = [i for i, s in enumerate(seqs) if i not in done and s.ordered]
+        todo = [i for i, s in enumerate(seqs) if i not in done and s.ordered and s.provenance.axis != column_pairs.AXIS]
         for k, h in match_trend_many([seqs[i] for i in todo], index, trend_ids, backend=backend):
             hits.append(hit_from_trend(seqs[todo[k]], h, index))
     # pass 5: paired (x, y) matching for scatter families without drawing order (raster images).
@@ -213,6 +216,7 @@ def screen_sequences(seqs: list[Sequence], index: StreamIndex, deep: bool = Fals
                                   backend=backend):
                 hits.append(hit_from_paired(s, h, index, s.covariate))
                 done.add(i)
+    hits[:] = column_pairs.drop_explained(hits)
     settle_jitter_blocks(hits)
     corroborate(hits)
     return hits
@@ -256,6 +260,7 @@ def screen_file(path: str | Path, index_dir: Path | None = None, deep: bool = Fa
               "options": {"deep": bool(deep), "gpu": bool(gpu), "matchers": list(matchers), "raster": bool(raster)}}
     try:
         registry.set_raster(raster)
+        registry.set_column_pairs("column-pairs" in matchers)
         index = _index(index_dir)
         result["provenance"] = stamp(str(index.path))
         from .sources import archive as _archive, raster as _raster, tabular as _tabular
@@ -286,6 +291,7 @@ def screen_file(path: str | Path, index_dir: Path | None = None, deep: bool = Fa
             screen_sequences(seqs, index, deep=deep, gpu=gpu, matchers=tuple(matchers), hits=hits)
         except _Timeout:
             # keep what the earlier passes found; the later passes did not finish
+            hits = column_pairs.drop_explained(hits)
             settle_jitter_blocks(hits)
             corroborate(hits)
             result["error"] = f"timeout after {FILE_TIMEOUT_S}s (hits are those found before it)"

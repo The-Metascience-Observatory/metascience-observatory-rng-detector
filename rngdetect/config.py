@@ -68,6 +68,10 @@ NATIVE_GENERATORS = {
 OPT_IN_GENERATORS = ("vba_",)
 NATIVE_EXTRA_BITS = 1.0
 
+# Differences and ratios of neighbouring spreadsheet columns (sources/column_pairs.py). Each column gets
+# up to a few such extra sequences, so a hit on one needs this much more evidence than a plain column.
+COLUMN_PAIR_EXTRA_BITS = 4.0
+
 # Date seeds (generators/seeds.date_seeds): off by default. They live in a second
 # index, built with `build-index --date-seeds` and searched only when a screening command is given
 # --date-seeds, as a second pass whose results are kept apart from the main ones. Only the generators

@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 
 from .. import config
+from . import column_pairs as column_pairs_mod
 from .model import Provenance, Sequence
 
 WIDE_MIN_COLS = 8
@@ -355,13 +356,15 @@ def _read(path: Path, max_rows: int | None = None, engine: str | None = None) ->
     return _read_text(path, max_rows, "\t" if suf == ".tsv" else None)
 
 
-def _sequence(vals: np.ndarray, kind_axis: str, path: str, sheet: str, label: str, rng: str) -> Sequence | None:
+def _sequence(vals: np.ndarray, kind_axis: str, path: str, sheet: str, label: str, rng: str,
+              prec: float | None = None) -> Sequence | None:
     vals = vals[np.isfinite(vals)]
     if len(vals) < config.MIN_POINTS or np.ptp(vals) <= 0:
         return None
     if np.all(np.diff(vals) >= 0) or np.all(np.diff(vals) <= 0):      # monotone: index or sorted column
         return None
-    prec = 0.5 * 10.0 ** (-_decimals(vals))
+    if prec is None:
+        prec = 0.5 * 10.0 ** (-_decimals(vals))
     prov = Provenance("tabular", path, f"sheet {sheet}" if sheet else "", label, kind_axis, "family", None, {"cells": rng})
     return Sequence(vals, True, prov, prec, "data")
 
@@ -369,7 +372,8 @@ def _sequence(vals: np.ndarray, kind_axis: str, path: str, sheet: str, label: st
 def sequence_cells(path: str | Path, sheet: str, cells: str, max_rows: int | None = None,
                    engine: str | None = None) -> list[tuple[int, int, float]]:
     """(row, col, value), 0-based in the frame `_read` returns, of every value `extract` kept for
-    the sequence labelled `cells` ('col N' or 'row N', 1-based) on `sheet`: the i-th entry is the
+    the sequence labelled `cells` ('col N', 'row N' or a column pair such as 'col 4 minus col 3', 1-based;
+    a pair gives the first column's cells with the difference or ratio as the value) on `sheet`: the i-th entry is the
     sequence's i-th value, so a hit's obs_start:obs_end slice maps back to cells."""
     sheets = _read(Path(path), max_rows, engine)
     df = sheets.get(sheet if sheet is not None else "")
@@ -377,6 +381,14 @@ def sequence_cells(path: str | Path, sheet: str, cells: str, max_rows: int | Non
         df = sheets.get(next(iter(sheets))) if len(sheets) == 1 else None
     if df is None:
         return []
+    if column_pairs_mod.is_pair(cells):
+        hi, op, lo = column_pairs_mod.parse(cells)
+        if max(hi, lo) >= df.shape[1]:
+            return []
+        a, b = (_to_float(df.iloc[:, j]).to_numpy(dtype=np.float64) for j in (hi, lo))
+        rows = column_pairs_mod.rows_used(a, b, op)
+        vals = column_pairs_mod.combine(a[rows], b[rows], op)
+        return [(int(i), hi, float(v)) for i, v in zip(rows, vals) if np.isfinite(v)]
     axis, k = cells.split()
     k = int(k) - 1
     if axis == "col":                                       # only that column is converted
@@ -395,13 +407,16 @@ ROWS_SKIPPED: list[tuple[str, int]] = []      # (file, row sequences not read) s
 
 def extract(path: str | Path, max_rows: int | None = None, raise_errors: bool = False,
             engine: str | None = None, max_row_seqs: int | None = None,
-            row_major: bool = False) -> list[Sequence]:
+            row_major: bool = False, column_pairs: bool = False) -> list[Sequence]:
     """`engine` forces the workbook reader (e.g. "calamine" after openpyxl crashed on the file).
     `max_row_seqs` caps the row sequences of the file (columns are never capped); what is left out is
     recorded in ROWS_SKIPPED. `row_major` adds blocks of adjacent columns read row by row (axis
-    'row-major', sources/interleave.py): a NumPy matrix filled with draws row by row."""
+    'row-major', sources/interleave.py): a NumPy matrix filled with draws row by row. `column_pairs`
+    adds differences and ratios of neighbouring columns (axis 'column-pair', sources/column_pairs.py):
+    one column that is another plus, or times, generated noise."""
     path = Path(path)
-    n_rows = n_rows_skipped = 0
+    n_rows = n_rows_skipped = n_pairs = 0
+    pairs: list[Sequence] = []                      # after every other sequence of the file
     try:
         sheets = _read(path, max_rows, engine)
     except Exception:
@@ -422,13 +437,25 @@ def extract(path: str | Path, max_rows: int | None = None, raise_errors: bool = 
         n_filled = nonempty.sum(axis=0)
         n_finite = np.isfinite(num).sum(axis=0)
         cols = range(num.shape[1]) if num.shape[0] >= config.MIN_POINTS else ()
+        eligible: list[tuple[int, str]] = []
         for j in cols:
             if n_filled[j] == 0 or n_finite[j] < 0.5 * n_filled[j] or n_finite[j] < config.MIN_POINTS:
                 continue
             header = names[j] if names is not None else str(df.iat[int(np.argmax(nonempty[:, j])), j])
+            eligible.append((j, f"{header}"))
             s = _sequence(num[:, j], "column", str(path), sheet, f"{header}", f"col {j + 1}")
             if s is not None:
                 out.append(s)
+        if column_pairs and n_pairs < column_pairs_mod.PAIRS_PER_FILE:
+            head = dict(eligible)
+            left = column_pairs_mod.PAIRS_PER_FILE - n_pairs
+            n_pairs += min(left, len(column_pairs_mod.candidate_pairs(list(head))))
+            for hi, op, lo, vals, prec in column_pairs_mod.sequences(num, list(head), _decimals, left):
+                s = _sequence(vals, column_pairs_mod.AXIS, str(path), sheet, f"{head[hi]} {op} {head[lo]}",
+                              f"col {hi + 1} {op} col {lo + 1}", prec)
+                if s is not None:
+                    s.provenance.extra["extra_search_bits"] = config.COLUMN_PAIR_EXTRA_BITS
+                    pairs.append(s)
         if num.shape[1] >= WIDE_MIN_COLS:
             for i in range(num.shape[0]):
                 row = num[i]
@@ -452,4 +479,4 @@ def extract(path: str | Path, max_rows: int | None = None, raise_errors: bool = 
                     out.append(s)
     if n_rows_skipped:
         ROWS_SKIPPED.append((str(path), n_rows_skipped))
-    return out
+    return out + pairs

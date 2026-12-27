@@ -191,6 +191,17 @@ def _dedupe(blocks: list[Block]) -> list[Block]:
     return kept
 
 
+def charge(seq: Sequence, blocks: list[Block]) -> list[Block]:
+    """Blocks of a sequence that is itself one of several tries on the same cells (a difference or ratio of
+    two columns): each pays the sequence's `extra_search_bits`, and those then under the margin go."""
+    extra = float((seq.provenance.extra or {}).get("extra_search_bits") or 0.0)
+    if extra <= 0:
+        return blocks
+    for b in blocks:
+        b.excess_bits -= extra
+    return [b for b in blocks if b.excess_bits >= evidence.MARGIN_BITS]
+
+
 def _usable(seq: Sequence) -> bool:
     return len(seq.values) >= config.MIN_POINTS and seq.ordered and np.ptp(seq.values) > 0
 

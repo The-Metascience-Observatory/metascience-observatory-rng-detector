@@ -391,6 +391,9 @@ def _sheet_block_cells(hit: dict, path: Path) -> tuple[list[tuple[int, int]], bo
     if not picked:
         return [], False
     exact = len(obs) == len(picked) and all(abs(v - o) <= 1e-9 * max(1.0, abs(o)) for (_, _, v), o in zip(picked, obs))
+    from ..sources.column_pairs import is_pair
+    if is_pair(label):                       # the values are differences or ratios, not what the cells hold
+        return [(r, c) for r, c, _ in picked], exact
     raw = _raw_sheet(path, _sheet_name(hit)) if exact else None
     if raw is not None:
         from ..sources.tabular import _cell_float

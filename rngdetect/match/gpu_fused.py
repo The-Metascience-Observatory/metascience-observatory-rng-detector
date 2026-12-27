@@ -155,6 +155,7 @@ class FusedCorrelation:
                 y = values[start:start + m][w]
                 ok = len(y) >= 8 and len(np.unique(y)) >= 3
                 thr = r_threshold(y, precision) if ok else 2.0
+                ok = ok and thr < 1.0          # p-values near 1e-300 differ, but their spread underflows to 0
                 wide = min(SCAN_WINDOW, n)
                 chance = (len(y) - 2) / 2 * -math.log2(1.0 - thr * thr) if ok else 0.0
                 if chance >= scan_bits or m >= wide:

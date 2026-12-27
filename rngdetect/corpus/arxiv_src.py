@@ -38,7 +38,7 @@ from pathlib import Path
 import numpy as np
 
 from .. import config
-from .europepmc import _W, prepare_sequence, run_units
+from .europepmc import AXIS_ORDER, _W, prepare_sequence, run_units
 from .pmc_sheets import FILE_TIMEOUT, SEQ_MAX_VALUES, extract_isolated
 
 DEFAULT_CORPUS = Path("/media/dan/24tb/corpora/arxiv_hf/source")
@@ -55,6 +55,7 @@ MAX_CODE_BYTES = 5_000_000
 # data columns queued behind them.
 PAPER_COLS_MAX = 10_000
 PAPER_ROWS_MAX = 2_000
+PAPER_PAIRS_MAX = 2_000       # column pairs (sources/column_pairs.py), after the paper's own columns and rows
 UNIT_VALUES_MAX = 6_000_000   # values kept per unit (pickled to the main process and a verify worker)
 
 _LINK = re.compile(
@@ -139,7 +140,7 @@ def harvest(texts: list[str], code: list[str]) -> tuple[list[str], list[dict]]:
 
 def _extract_data(path, max_rows, engine):
     """Sequences of one data file (runs in the forked child of extract_isolated)."""
-    from ..sources import tabular
+    from ..sources import registry, tabular
     p = Path(path)
     if p.suffix == ".npy":
         a = np.load(p, allow_pickle=False)
@@ -150,7 +151,8 @@ def _extract_data(path, max_rows, engine):
         np.savetxt(csv, a[:max_rows], delimiter=",", fmt="%r" if a.dtype.kind == "f" else "%d")
         p = csv
     return tabular.extract(p, max_rows=max_rows, raise_errors=True, engine=engine,
-                           max_row_seqs=config.ROW_SEQS_PER_FILE, row_major=True)
+                           max_row_seqs=config.ROW_SEQS_PER_FILE, row_major=True,
+                           column_pairs=registry.column_pairs())
 
 
 def parse_arxiv_shard(task: tuple) -> dict:
@@ -231,9 +233,10 @@ def parse_arxiv_shard(task: tuple) -> dict:
             st["with_data"] += rec["data_files"] > 0
             st["with_links"] += bool(links)
             st["with_seeds"] += bool(seeds)
-            n_kept = {"col": 0, "row": 0}
+            n_kept = {"col": 0, "row": 0, "pair": 0}
+            caps = {"col": PAPER_COLS_MAX, "row": PAPER_ROWS_MAX, "pair": PAPER_PAIRS_MAX}
             # columns first (TeX tables and plots, then data files), rows last: the caps below cut rows
-            found.sort(key=lambda q: (q.provenance.axis == "row", q.provenance.source_kind == "tabular"))
+            found.sort(key=lambda q: (AXIS_ORDER.get(q.provenance.axis, 0), q.provenance.source_kind == "tabular"))
             for s in found:
                 st["sequences"] += 1
                 kind = s.provenance.source_kind
@@ -246,8 +249,8 @@ def parse_arxiv_shard(task: tuple) -> dict:
                 prep = prepare_sequence(s.values, s.precision, index, s.provenance.axis)
                 if prep is None:
                     continue
-                part = "row" if s.provenance.axis == "row" else "col"
-                if n_kept[part] >= (PAPER_ROWS_MAX if part == "row" else PAPER_COLS_MAX):
+                part = {"row": "row", "column-pair": "pair"}.get(s.provenance.axis, "col")
+                if n_kept[part] >= caps[part]:
                     key = f"{part}s_skipped_paper_cap"
                     st[key] = st.get(key, 0) + 1
                     continue
@@ -287,9 +290,10 @@ def parse_arxiv_shard(task: tuple) -> dict:
 def run(out_dir: Path, corpus: Path = DEFAULT_CORPUS, shards: list[str] | None = None,
         jobs: int | None = None, index_dir: Path | None = None, margin: float = MARGIN, gpu: bool = True,
         nice: int = 10, max_papers: int = 0, timeout: int = FILE_TIMEOUT, log=print) -> dict:
+    from ..sources.registry import column_pairs
     paths = list_shards(Path(corpus), shards)
     units = [(shard_name(p), (str(p), str(out_dir), max_papers, timeout)) for p in paths]
     info = {"corpus": str(corpus), "source": "arxiv source (HF secemp9/arxiv-complete)", "stage": "A",
-            "max_papers": max_papers, "file_timeout": timeout}
+            "max_papers": max_papers, "file_timeout": timeout, "column_pairs": column_pairs()}
     return run_units(Path(out_dir), units, parse_arxiv_shard, "src", info, jobs=jobs, index_dir=index_dir,
                      margin=margin, gpu=gpu, nice=nice, log=log)

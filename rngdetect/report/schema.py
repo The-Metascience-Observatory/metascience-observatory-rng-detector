@@ -13,6 +13,7 @@ from ..match.jitter import ARTEFACT as JITTER_ARTEFACT, FIGURE_KINDS, block_is_j
 from ..match.scoring import tier
 from ..match.sorted_match import SortedHit
 from ..match.trend import TrendHit
+from ..sources.column_pairs import is_pair, parse as parse_pair
 from ..sources.model import Sequence
 
 
@@ -63,6 +64,21 @@ def _common(seq: Sequence, index: StreamIndex, stream_id: int):
     return spec, seed, p
 
 
+def _with_cells(extra: dict, p) -> dict:
+    """Carry a spreadsheet sequence's 'col N' / 'row N' label into the hit, so the exporter can
+    name the matched cells (report.workbench._sheet_cells_label)."""
+    cells = (p.extra or {}).get("cells")
+    if is_pair(cells) or (p.source_kind == "tabular" and isinstance(cells, str)):
+        extra["cells"] = cells
+        if is_pair(cells):
+            hi, op, lo = parse_pair(cells)
+            extra["column_pair"] = {"noisy": hi + 1, "base": lo + 1, "operation": op}
+            extra.setdefault("note", f"the matched values are column {hi + 1} {'minus' if op == 'minus' else 'divided by'} "
+                                     f"column {lo + 1}, row by row: one column is the other "
+                                     f"{'plus' if op == 'minus' else 'times'} generated values")
+    return extra
+
+
 def hit_from_block(seq: Sequence, b: Block, index: StreamIndex) -> Hit:
     spec, seed, p = _common(seq, index, b.stream_id)
     stream = index.stream(b.stream_id)
@@ -92,7 +108,7 @@ def hit_from_block(seq: Sequence, b: Block, index: StreamIndex) -> Hit:
                b.fit.a, b.fit.b, b.fit.r, b.fit.fisher_z, b.fit.max_abs_resid, rel, len(b.clipped),
                b.excess_bits, log10_chance(b.excess_bits), spec.snippet(seed), loc, scale,
                [float(v) for v in seq.values[idx]], [float(v) for v in gen], obs_du,
-               p.extra.get("member_indices"), list(p.bbox) if p.bbox else None, extra)
+               p.extra.get("member_indices"), list(p.bbox) if p.bbox else None, _with_cells(extra, p))
 
 
 def hit_from_sorted(seq: Sequence, h: SortedHit, index: StreamIndex) -> Hit:
@@ -117,7 +133,7 @@ def hit_from_sorted(seq: Sequence, h: SortedHit, index: StreamIndex) -> Hit:
                h.excess_bits, log10_chance(h.excess_bits), spec.snippet(seed), loc, scale,
                [float(v) for v in o], [float(v) for v in gen], None, members,
                list(p.bbox) if p.bbox else None,
-               {"note": "order-free match: sorted observed values vs sorted generator window"})
+               _with_cells({"note": "order-free match: sorted observed values vs sorted generator window"}, p))
 
 
 def hit_from_trend(seq: Sequence, h: TrendHit, index: StreamIndex) -> Hit:
@@ -141,9 +157,9 @@ def hit_from_trend(seq: Sequence, h: TrendHit, index: StreamIndex) -> Hit:
                h.excess_bits, log10_chance(h.excess_bits), spec.snippet(seed), loc, scale,
                [float(v) for v in seq.values], [float(v) for v in h.fitted], obs_du,
                p.extra.get("member_indices"), list(p.bbox) if p.bbox else None,
-               {"note": note, "trend_degree": h.degree, "trend_coef": h.coef, "covariate": h.covariate,
+               _with_cells({"note": note, "trend_degree": h.degree, "trend_coef": h.coef, "covariate": h.covariate,
                 "noise_scale": h.scale, "noise_share_of_spread": round(h.noise_sd_ratio, 4),
-                "stream_offset_of_obs0": h.offset})
+                "stream_offset_of_obs0": h.offset}, p))
 
 
 def hit_from_paired(seq: Sequence, h, index: StreamIndex, Y: np.ndarray) -> Hit:

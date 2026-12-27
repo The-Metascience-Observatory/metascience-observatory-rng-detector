@@ -320,7 +320,7 @@ Options of `screen`:
 | `--deep` | run the order-free, rounded-column, trend and paired passes at every indexed seed, not only the 32 most common. Slow without `--gpu` |
 | `--index DIR` | screen against another index |
 | `--raster` | also read raster figures: image files and the images embedded in PDFs. Off by default |
-| `--matchers LIST` | choose passes: `ordered`, `sorted`, `trend`, `paired` (default: all four with `--gpu`, the first three without) |
+| `--matchers LIST` | choose passes: `ordered`, `sorted`, `trend`, `paired`, `column-pairs` (default: all five with `--gpu`, all but `paired` without). `column-pairs` screens differences and ratios of neighbouring spreadsheet columns, which finds a column that is another plus, or times, generated noise; `pmc-sheets`, `fileset` and `arxiv-src` do it with `--column-pairs` |
 | `--margin-bits N` | the evidence margin (default 10). For a set of N sequences use 10 + log2(N), or `auto` to have it worked out at the end of the run (summary in `<out>/margin.json`) |
 | `--jobs N`, `--nice N` | worker processes (default: half the CPUs) and their niceness |
 

@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .. import config
 from .jats_tables import Grid, _header_rows, grid_sequences, parse_cell
 from .model import Provenance, Sequence
 
@@ -343,9 +344,34 @@ def row_major_sequences(g: Grid, file: str, locator: str, extra: dict) -> list[S
     return out
 
 
+def column_pair_sequences(g: Grid, file: str, locator: str, extra: dict) -> list[Sequence]:
+    """Differences and ratios of neighbouring columns (sources/column_pairs.py): a printed column that is
+    another plus, or times, generated noise."""
+    from . import column_pairs as C
+    cells = g.cells
+    h = _header_rows(cells, g.header_rows)
+    body = cells[h:]
+    if len(body) < config.MIN_POINTS or len(body[0]) < 2:
+        return []
+    parsed = [[parse_cell(c) for c in row] for row in body]
+    num = np.array([[p[0] for p in row] for row in parsed], dtype=np.float64)
+    decimals = {j: max((int(row[j][1]) for row in parsed if np.isfinite(row[j][0])), default=0) for j in range(num.shape[1])}
+    eligible = [j for j in range(num.shape[1]) if np.isfinite(num[:, j]).sum() >= config.MIN_POINTS]
+    name = lambda j: " / ".join(dict.fromkeys(cells[i][j] for i in range(h) if cells[i][j])) or f"col {j + 1}"
+    out = []
+    for hi, op, lo, vals, prec in C.sequences(num, eligible, decimals):
+        rows = C.rows_used(num[:, hi], num[:, lo], op)
+        ex = {**extra, "cells": f"col {hi + 1} {op} col {lo + 1}", "rows": [int(h + i + 1) for i in rows],
+              "extra_search_bits": config.COLUMN_PAIR_EXTRA_BITS}
+        prov = Provenance("tex_table", file, locator, f"{name(hi)} {op} {name(lo)}"[:120], C.AXIS, "family", None, ex)
+        out.append(Sequence(vals, True, prov, prec, "data"))
+    return out
+
+
 def extract_text(text: str, file: str, base_extra: dict | None = None) -> tuple[list[Sequence], int]:
     """(sequences, number of tables) of one TeX file's text. `file` labels the provenance (e.g.
     `2404.11809/tables/main.tex`)."""
+    from .registry import column_pairs
     seqs: list[Sequence] = []
     tabs = tables(text)
     for t in tabs:
@@ -355,9 +381,10 @@ def extract_text(text: str, file: str, base_extra: dict | None = None) -> tuple[
             s.provenance.source_kind = "tex_table"
             s.provenance.locator = loc
             seqs.append(s)
-        seqs += row_major_sequences(t.grid, file, loc,
-                                    {**ex, "table_id": t.grid.table_id, "table_label": t.grid.label,
-                                     "caption": t.grid.caption})
+        about = {**ex, "table_id": t.grid.table_id, "table_label": t.grid.label, "caption": t.grid.caption}
+        seqs += row_major_sequences(t.grid, file, loc, about)
+        if column_pairs():
+            seqs += column_pair_sequences(t.grid, file, loc, about)
     return seqs, len(tabs)
 
 

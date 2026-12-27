@@ -34,7 +34,8 @@ if sys.platform == "darwin":
     os.environ.setdefault("OBJC_DISABLE_INITIALIZE_FORK_SAFETY", "YES")
 
 from .. import config
-from .europepmc import CORPUS_MARGIN, _W, prepare_sequence, run_units
+from ..sources.registry import column_pairs
+from .europepmc import AXIS_ORDER, CORPUS_MARGIN, _W, prepare_sequence, run_units
 
 DEFAULT_MIRROR = Path("/media/dan/24tb/corpora/pmc_oa")
 SHEET_EXT = {".xlsx", ".xlsm", ".xls", ".csv", ".tsv"}
@@ -114,7 +115,8 @@ def _extract_child(path: Path, max_rows: int, timeout: int, engine: str | None, 
                 payload = ("ok", extract_fn(path, max_rows, engine))
             else:
                 from ..sources import tabular
-                payload = ("ok", tabular.extract(path, max_rows=max_rows, raise_errors=True, engine=engine))
+                payload = ("ok", tabular.extract(path, max_rows=max_rows, raise_errors=True, engine=engine,
+                                                 column_pairs=column_pairs()))
         except BaseException as e:  # noqa: BLE001
             payload = ("err", f"{type(e).__name__}: {e}"[:300])
         try:
@@ -232,7 +234,7 @@ def parse_sheet_shard(task: tuple) -> dict:
                     st["errors"].append(f"{pmcid_ver}/{f.name}: {err}"[:300])
                     continue
                 n_rows = 0
-                for s in sorted(found, key=lambda q: q.provenance.axis == "row"):   # columns first
+                for s in sorted(found, key=lambda q: AXIS_ORDER.get(q.provenance.axis, 0)):   # columns first
                     st["sequences"] += 1
                     if s.provenance.axis == "row":
                         n_rows += 1
@@ -289,6 +291,7 @@ def run(out_dir: Path, mirror: Path = DEFAULT_MIRROR, pmcids: set[str] | None = 
             units.append((name, (name, ch, max_rows, timeout, ext_list)))
     units.sort(key=lambda u: -len(u[1][1]))          # most articles first: shorter tail
     info = {"corpus": str(mirror), "source": "pmc_oa sheets", "n_pmcids": len(pmcids) if pmcids else None,
-            "max_rows": max_rows, "file_timeout": timeout, "exts": ext_list}
+            "max_rows": max_rows, "file_timeout": timeout, "exts": ext_list,
+            "column_pairs": column_pairs()}
     return run_units(Path(out_dir), units, parse_sheet_shard, "sheets", info, jobs=jobs, index_dir=index_dir,
                      margin=margin, gpu=gpu, nice=nice, log=log)

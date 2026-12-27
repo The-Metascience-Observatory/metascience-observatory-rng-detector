@@ -159,6 +159,12 @@ def _location_sheet(hit: dict, file: Path) -> list[dict]:
     pre = f"{file.name}" + (f" [{sheet}]" if sheet else "")
     if not cells:
         return [{"location": pre, "cell_text": ""} for _ in hit["observed"]]
+    from ..sources.column_pairs import is_pair, parse
+    label = (hit.get("extra") or {}).get("cells") or (hit.get("context") or {}).get("cells")
+    if is_pair(label):
+        _, op, base = parse(label)
+        sign = "-" if op == "minus" else "/"
+        return [{"location": f"{pre} {_a1(r, c)} {sign} {_a1(r, base)}", "cell_text": ""} for r, c in cells]
     return [{"location": f"{pre} {_a1(r, c)}", "cell_text": ""} for r, c in cells]
 
 

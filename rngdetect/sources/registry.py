@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 from typing import Callable
 
@@ -38,6 +40,19 @@ def set_raster(on: bool) -> None:
     RASTER = bool(on)
 
 
+# Differences and ratios of neighbouring spreadsheet columns (column_pairs.py). Kept in the environment,
+# so the reader processes of a corpus run see it whichever way they are started.
+_PAIRS_ENV = "RNGDETECT_COLUMN_PAIRS"
+
+
+def set_column_pairs(on: bool) -> None:
+    os.environ[_PAIRS_ENV] = "1" if on else "0"
+
+
+def column_pairs() -> bool:
+    return os.environ.get(_PAIRS_ENV) == "1"
+
+
 def is_raster(path: str | Path) -> bool:
     return Path(path).suffix.lower() in _RASTER
 
@@ -59,7 +74,8 @@ def adapters_for(path: str | Path) -> list[Callable[[str], list[Sequence]]]:
         from .. import config
         from . import tabular
         return [lambda p, raise_errors=False: tabular.extract(
-            p, max_rows=config.SHEET_MAX_ROWS, max_row_seqs=config.ROW_SEQS_PER_FILE, raise_errors=raise_errors)]
+            p, max_rows=config.SHEET_MAX_ROWS, max_row_seqs=config.ROW_SEQS_PER_FILE, raise_errors=raise_errors,
+            column_pairs=column_pairs())]
     if suf in _XML:
         from . import fulltext_tables
         return [fulltext_tables.extract_xml]
@@ -83,3 +99,16 @@ def extract(path: str | Path, raise_errors: bool = False) -> list[Sequence]:
     for fn in adapters_for(path):
         out.extend(fn(str(path), raise_errors=True) if raise_errors and suf in _TABULAR | _DOCX else fn(str(path)))
     return out
+
+
+SPREADSHEET_READERS = ("openpyxl", "xlrd", "python_calamine")
+
+
+def require_spreadsheet_readers() -> None:
+    """Stop before a screen starts if a spreadsheet reader is not installed. Without python-calamine every
+    workbook openpyxl rejects was recorded as a file error and skipped, which went unnoticed for weeks."""
+    from importlib.util import find_spec
+    missing = [m.replace("_", "-") for m in SPREADSHEET_READERS if find_spec(m) is None]
+    if missing:
+        raise SystemExit(f"error: spreadsheet reader not installed: {', '.join(missing)}. Some workbooks would be "
+                         f"skipped. Install with: {sys.executable} -m pip install {' '.join(missing)}")

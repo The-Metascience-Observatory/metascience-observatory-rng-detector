@@ -135,6 +135,11 @@ def extract_articles(shard_path: Path, pmcids) -> dict[str, bytes]:
     return out
 
 
+# Order in which a file's sequences use up its unit's limits: columns, then rows, then column pairs.
+AXIS_ORDER = {"row": 1, "column-pair": 2}
+LEADING_ONLY = frozenset(AXIS_ORDER)     # no sliding windows or coarse runs (`prepare_sequence`)
+
+
 def max_excess_bits(values: np.ndarray, precision: float, n_streams: int, L: int) -> float:
     """Upper bound on a match's excess evidence: a perfect fit of every point, the smallest search."""
     from ..match.affine import tolerance
@@ -158,7 +163,9 @@ def prepare_sequence(values: np.ndarray, precision: float, index, axis: str = "c
     can be fingerprinted, the rule of `match_ordered`) sequences get the correlation scan. Runs of values
     coarser than the rest of the column (`ordered.coarse_runs`) are prepared on their own as well. Sheet
     and table rows (`axis` 'row') get the leading values only: a row crosses variables with their own
-    units and decimals, and windows over rows were 70% of the added GPU time (2026-12-24)."""
+    units and decimals, and windows over rows were 70% of the added GPU time (2026-12-24). Column pairs too:
+    there are many of them, and noise added to a column normally starts at its top (one file of pairs took
+    59 s of GPU with windows, 2026-12-27)."""
     from ..index.gpu_lookup import prepare_fraction
     from ..match import evidence
     from ..match.evidence import search_bits
@@ -174,12 +181,12 @@ def prepare_sequence(values: np.ndarray, precision: float, index, axis: str = "c
         if usable >= COARSE_FRACTION:
             return fp, None, None, False
         return (fp, FusedCorrelation.prepare(v, prec, clip_mask),
-                None if axis == "row" else
+                None if axis in LEADING_ONLY else
                 FusedCorrelation.prepare_windows(v, prec, clip_mask, scan_bits + evidence.MARGIN_BITS, scan_bits), True)
 
     fp, lead, windows, coarse = part(values, precision)
     runs = []
-    for p, q, prec in coarse_runs(values, precision) if axis != "row" else ():
+    for p, q, prec in coarse_runs(values, precision) if axis not in LEADING_ONLY else ():
         v = values[p:q]
         if np.ptp(v) > 0 and max_excess_bits(v, prec, NS, L) >= evidence.MARGIN_BITS:
             runs.append((p, q, prec, *part(v, prec)[:3]))
@@ -345,7 +352,7 @@ CANDIDATES_SECONDS = 1800     # per unit: candidates left over are counted
 def verify_shard(task: tuple) -> dict:
     shard, seqs, fp_c, corr_c = task
     from ..match.evidence import search_bits
-    from ..match.ordered import MAX_CANDIDATES, _dedupe, scan_streams, shift_block, verify_candidate
+    from ..match.ordered import MAX_CANDIDATES, _dedupe, charge, scan_streams, shift_block, verify_candidate
     from ..report.schema import hit_from_block
     from ..sources.model import Provenance, Sequence
     index = _W["index"]
@@ -397,7 +404,7 @@ def verify_shard(task: tuple) -> dict:
                         found = [shift_block(x, lo, None) for x in
                                  verify(part[lo:hi], run_prec, sid, off + lo, corr_search + extra + 1)]
                 blocks.extend(found if run is None else [shift_block(x, p, run_prec) for x in found])
-            for b in _dedupe(blocks):
+            for b in charge(s, _dedupe(blocks)):
                 hits.append(_hit_record(hit_from_block(s, b, index), s, shard))
                 seeds_by_article.setdefault(art, set()).add(index.seed(b.stream_id))
                 matched.add(i)
@@ -422,12 +429,14 @@ def verify_shard(task: tuple) -> dict:
             if time.time() > deadline:
                 n_other_timed_out += 1
                 continue
-            for b in scan_streams(s, index, ids, deadline=deadline):
+            for b in charge(s, scan_streams(s, index, ids, deadline=deadline)):
                 hits.append(_hit_record(hit_from_block(s, b, index), s, shard))
                 matched.add(i)
             if time.time() > deadline:          # this column's scan was cut short
                 n_other_timed_out += 1
     from ..match.jitter import settle_jitter_blocks
+    from ..sources.column_pairs import drop_explained
+    hits = drop_explained(hits)
     settle_jitter_blocks(hits)          # a block judged plot jitter whose other axis matched too is data
     return {"shard": shard, "hits": hits, "verify_seconds": round(time.time() - t0, 2), "verify_errors": n_err,
             "fp_candidates": int(sum(len(c) for c in fp_c)), "corr_candidates": int(sum(len(c) for c in corr_c)),

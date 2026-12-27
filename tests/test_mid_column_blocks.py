@@ -108,6 +108,26 @@ def test_no_match_in_mixed_columns_without_a_stream(small_index_dir):
         assert match_ordered(seq(col, 0.0005), ix, coarse_streams=ix.stream_ids_for_seeds(SEEDS)) == []
 
 
+def test_screen_hits_carry_the_cells_label():
+    """A spreadsheet hit from `screen` names its column ('col N'), so the exporter can anchor the cells."""
+    from types import SimpleNamespace
+    from rngdetect.report.schema import _with_cells
+    tab = SimpleNamespace(source_kind="tabular", extra={"cells": "col 5"})
+    fig = SimpleNamespace(source_kind="pdf_vector", extra={"cells": "col 5"})
+    assert _with_cells({}, tab) == {"cells": "col 5"}
+    assert _with_cells({}, fig) == {}
+
+
+def test_windows_skip_values_whose_spread_underflows():
+    """A gene list sorted by p-value: the first windows are distinct values near 1e-300, with a standard
+    deviation of 0 in floating point. They are left out; the windows further down are kept."""
+    from rngdetect.match.gpu_fused import FusedCorrelation
+    v = np.concatenate([10.0 ** -np.linspace(305, 200, 80), np.random.default_rng(5).random(80).round(3)])
+    got = FusedCorrelation.prepare_windows(v, 0.0005, lambda x: np.zeros(len(x), bool), 65.0, 29.0)
+    assert got is not None and got[0].min() > 40 and (got[4] < 1).all()
+    assert FusedCorrelation.prepare_windows(v[:80], 0.0005, lambda x: np.zeros(len(x), bool), 65.0, 29.0) is None
+
+
 def corpus_blocks(small_index_dir, columns, margin=36.0):
     """(start, end, stream position, seed) of the hits per column of the corpus path: prepare, GPU, verify."""
     from rngdetect.corpus import europepmc as E

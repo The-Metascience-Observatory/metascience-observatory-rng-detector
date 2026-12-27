@@ -109,10 +109,12 @@ def _cuda_or_fallback(what: str) -> bool:
 
 def cmd_screen(a):
     from .screen import screen_file, screen_paths
+    from .sources.registry import require_spreadsheet_readers
+    require_spreadsheet_readers()
     if a.gpu and not _cuda_or_fallback("--gpu ignored, screening on the CPU (slower; same hits)"):
         a.gpu = False
     if a.matchers == "auto":       # the paired scan takes ~1-2 min per raster family on the CPU, seconds on the GPU
-        a.matchers = "ordered,sorted,trend,paired" if a.gpu else "ordered,sorted,trend"
+        a.matchers = "ordered,sorted,trend,paired,column-pairs" if a.gpu else "ordered,sorted,trend,column-pairs"
         if not a.gpu and a.raster:
             print("note: paired (x, y) matching for raster scatters runs with --gpu "
                   "(or add it on the CPU with --matchers ordered,sorted,trend,paired)", file=sys.stderr)
@@ -260,6 +262,9 @@ def _corpus_run(a, run):
     back to --cpu with a warning. A GPU fault leaves the CUDA context unusable, so the command exits with
     GPU_FAULT_EXIT; a rerun resumes on a fresh one."""
     from .corpus.europepmc import GPU_FAULT_EXIT, GpuFault
+    from .sources.registry import require_spreadsheet_readers, set_column_pairs
+    require_spreadsheet_readers()
+    set_column_pairs(getattr(a, "column_pairs", False))      # read by the workers that open the files
     if not a.cpu and not _cuda_or_fallback(
             "running on the CPU as with --cpu: fingerprint matching only, no coarse scan, so fewer hits"):
         a.cpu = True
@@ -419,7 +424,8 @@ def main(argv=None):
     s.add_argument("--matchers", default="auto",
                    help="comma-separated passes to run: ordered, sorted, trend (trend plus noise), "
                         "paired (x, y scatter points without drawing order, e.g. raster images). "
-                        "auto (default): all four with --gpu, the first three without")
+                        "column-pairs (one spreadsheet column that is another plus, or times, generated noise). "
+                        "auto (default): all five with --gpu, all but paired without")
     s.add_argument("--margin-bits", type=_margin_arg, default=None,
                    help="evidence margin in bits (default 10, per sequence), or auto: screen at 10, then keep "
                         "only hits that clear 10 + log2(N), N = sequences in all the files screened")
@@ -517,6 +523,9 @@ def main(argv=None):
     ps.add_argument("--date-seeds", action="store_true", help="after the main pass, screen the same input against the date-seed index (seeds such as 20250909 "
                              "and 250909; build it once with `build-index --date-seeds`). Off by default. Results go to "
                              "<out>/date_seeds, at one more bit of margin")
+    ps.add_argument("--column-pairs", action="store_true",
+                    help="also screen differences and ratios of neighbouring spreadsheet columns: one column that is another "
+                         "plus, or times, generated noise (sources/column_pairs.py). More sequences per sheet, so slower")
     ps.set_defaults(fn=cmd_pmc_sheets)
 
     fs = sub.add_parser("fileset", help="screen the data and table files of a folder of paper folders (GPU); "
@@ -541,6 +550,9 @@ def main(argv=None):
     fs.add_argument("--date-seeds", action="store_true", help="after the main pass, screen the same input against the date-seed index (seeds such as 20250909 "
                              "and 250909; build it once with `build-index --date-seeds`). Off by default. Results go to "
                              "<out>/date_seeds, at one more bit of margin")
+    fs.add_argument("--column-pairs", action="store_true",
+                    help="also screen differences and ratios of neighbouring spreadsheet columns: one column that is another "
+                         "plus, or times, generated noise (sources/column_pairs.py). More sequences per sheet, so slower")
     fs.set_defaults(fn=cmd_fileset)
     from .corpus import arxiv_src
     ax = sub.add_parser("arxiv-src", help="arXiv stage A: TeX tables, plotted numbers in the TeX and data files of "
@@ -559,6 +571,9 @@ def main(argv=None):
     ax.add_argument("--date-seeds", action="store_true", help="after the main pass, screen the same input against the date-seed index (seeds such as 20250909 "
                              "and 250909; build it once with `build-index --date-seeds`). Off by default. Results go to "
                              "<out>/date_seeds, at one more bit of margin")
+    ax.add_argument("--column-pairs", action="store_true",
+                    help="also screen differences and ratios of neighbouring columns of tables and data files: one column "
+                         "that is another plus, or times, generated noise (sources/column_pairs.py)")
     ax.set_defaults(fn=cmd_arxiv_src)
 
     from .corpus import pmc_pdfs
