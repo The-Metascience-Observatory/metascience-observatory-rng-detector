@@ -30,11 +30,39 @@ Scratch folder (write here only): `{SCRATCH}`
    conversion, copy, sum or ratio of another counted group. Count the fitted numbers per group
    yourself and compare with `free_parameters`.
 5. Write `{SCRATCH}/check.json`:
-   `{"replay_last_line": "", "replay_exit": 0, "own_script_matched": 0, "counted_in_readme": 0,
-   "recipe_words_sufficient": true, "transcription_ok": 10, "overfitted_groups": [],
-   "dependent_groups": [], "free_parameters_agree": true, "verdict": "agree | disagree", "notes": ""}`
+   ```json
+   {
+     "replay_last_line": "",
+     "replay_exit": 0,
+     "own_script_matched": 0,
+     "counted_in_readme": 0,
+     "recipe_words_sufficient": true,
+     "transcription_ok": 10,
+     "overfitted_groups": [],
+     "dependent_groups": [],
+     "free_parameters_agree": true,
+     "checks": {
+       "replay": "brief grounded observation from step 1",
+       "plain_recipe": "brief grounded observation from step 2",
+       "transcription": "brief grounded observation from step 3",
+       "overfitting": "brief grounded observation from step 4",
+       "independence": "brief grounded observation from step 4",
+       "free_parameters": "brief grounded observation from step 4"
+     },
+     "transcription_spot_checks": [
+       {"location": "row/col", "source": "value in XML/sheet", "csv": "value in repo CSV", "ok": true}
+     ],
+     "free_parameters_detail": [
+       {"group": "group id", "claimed": 2, "recounted": 2, "parameters": ["offset", "scale"]}
+     ],
+     "verdict": "agree | disagree",
+     "notes": ""
+   }
+   ```
+   Include grounded entries in `checks`, `transcription_spot_checks`, and `free_parameters_detail`
+   even when `verdict` is `agree` (a bare boolean without recorded observations fails validation).
    `verdict` is `agree` only if your own script matched every counted cell of the core finding,
-   the transcription is right, and steps 4 found nothing.
+   the transcription is right, and step 4 found nothing.
 
 Python: `{PYTHON}`. One math thread, at most 2 processes, no GPU, no downloads, no git.
 Final message, under 80 words: the verdict and the reason.
