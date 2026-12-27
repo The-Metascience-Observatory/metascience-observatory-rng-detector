@@ -94,7 +94,9 @@ Paper folders:
    sorted or evenly spaced column cannot be a random sequence: they are `screen_problem`.
 4. **Figure findings** (the context has a "Figure findings" section). Open both pictures it names
    with the Read tool: `triage_fig_<n>.png` (the matched region boxed in red) and
-   `triage_page_<n>.png`. Then decide which of these it is:
+   `triage_page_<n>.png`. Record every picture you visually inspected in `rng_triage.md` on its
+   own `- **Figures inspected:** triage_fig_1.png, triage_page_1.png` line (kept separate from
+   the text-reading line `Triaged by ... from triage_context.md`). Then decide which of these it is:
    - **Plot jitter** (`plot_jitter`). The matched axis is the small random sideways spread that
      plotting software adds so points do not overlap: dots in a strip, dot, violin, box or bar
      plot, scattered left-right around each category position (ggplot2 `geom_jitter`, seaborn

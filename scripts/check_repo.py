@@ -60,6 +60,13 @@ if triage.exists():
           "no 'Category:' or 'Artefact type:' line (the Verdict line replaced them)")
     if verdict and decision == "repo":
         check(triage_note.is_finding(verdict), "decision 'repo' goes with verdict finding or borderline")
+    vis_state, vis_errs = triage_note.visual_inspection_errors(F, t)
+    if vis_state == "ok":
+        check(True, "figure triage note records visual inspection of every rendered triage figure")
+    elif vis_state == "missing":
+        check(False, vis_errs[0], "warn")
+    elif vis_state == "invalid":
+        check(False, "; ".join(vis_errs), "BAD")
 
 repos = [g.parent for g in sorted(F.glob("*/.git"))]
 check(len(repos) <= 1, f"at most one repo ({len(repos)} found)")
