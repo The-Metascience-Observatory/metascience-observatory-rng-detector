@@ -141,6 +141,7 @@ All in `scripts/`; each has its usage in its docstring.
 | `reuse_*.py`, `run_reuse_agents.py` | the data-reuse scan ([corpus_runs.md](corpus_runs.md#data-reuse-across-papers)) |
 | `jitter_eval.py` | measures the plot-jitter rules against papers already triaged |
 | `fix_recipes.py`, `fix_repo_identity.py`, `add_important.py` | one-off repairs across the reproduction repos: complete Finding programs, commit identity, the Important section |
+| `check_commit_emails.py`, `check_machine_names.py` (with `.githooks/`) | preventive commit/push guards against personal or hostname-derived emails, machine hostnames and personal home paths; enable with `git config core.hooksPath .githooks` (wired automatically into repos created by `redo_repos.py`) |
 | `author_overlap.py`, `site_candidates.py` | reports over a project's paper folders: shared authors, and candidates for the public findings site |
 | `build_testset.py`, `fetch_nature_oa.py`, `check_fetched.py`, `screen_testset_guarded.sh` | the 2,000-paper test set (`MATCHERS`, `OUTROOT` select a pass) |
 | `mem_watchdog.sh` | stops screening units when memory runs low |

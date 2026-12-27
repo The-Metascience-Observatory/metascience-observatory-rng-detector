@@ -1,0 +1,16 @@
+#!/bin/sh
+# Adapted from alectionary/vibe-math (5729b7752f07e78cacdc6cc245873e21d314690a), Apache-2.0.
+# Reject machine hostnames and personal home paths in staged tracked files.
+# Enable once per clone: git config core.hooksPath .githooks
+# Also works when a reproduction repo points core.hooksPath at this directory.
+
+set -eu
+
+py="${RNGDETECT_PYTHON:-python3}"
+if ! command -v "$py" >/dev/null 2>&1; then
+    echo "pre-commit: $py is required for the machine-name check" >&2
+    exit 1
+fi
+
+hook_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec "$py" "$hook_dir/../scripts/check_machine_names.py" pre-commit
