@@ -52,9 +52,9 @@ stream types are skipped at build time and everything else is still indexed.
 | Stata `rnormal()` | `scripts/stata_export.do` (zip with seeds and README: `scripts/make_stata_package.py`; check: `rngdetect stata-check`) | `~/.cache/rngdetect/stata_export/` (`RNGDETECT_STATA_EXPORT`) |
 | SPSS `spss_mc`, `spss_mt` | `scripts/spss_export_streams.sps` (written by `scripts/make_spss_export.py`) | `~/.cache/rngdetect/spss_export/` (`RNGDETECT_SPSS_EXPORT`) |
 
-The MATLAB and SPSS exports have been made (MATLAB R2026b, SPSS 32). The Stata `rnormal()` export has
-not, so no index built so far holds `stata_*:normal`; Stata's `runiform()` and `invnormal(runiform())`
-are generated natively and are indexed.
+The MATLAB, SPSS, and Stata `rnormal()` exports have been made (MATLAB R2026b, SPSS 32, Stata/MP 19.0
+export of 2026-12-14). `stata_mt64:normal`, `stata_kiss32:normal`, and Stata's `runiform()` and
+`invnormal(runiform())` are all indexed (`stata_mt64:normal` is also generated natively).
 
 ## Not covered
 
