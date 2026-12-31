@@ -164,6 +164,9 @@ RNG_AUTODRAFT=0 python scripts/run_repo_agents.py papers/my_project --once --no-
   the gate gets no draft. `RNG_AUTODRAFT=0` turns this off.
 - The verdicts are the AI's. Check `rng_triage.md` and the repo's README before you act on a
   finding: read the paper's methods and any code it links to.
+- To [test alternative explanations](docs/defend.md) for an existing match, run
+  `python -m rngdetect.defend` with a review plan and measurements. This optional check
+  leaves the verdict and paper folder unchanged.
 
 Details: [docs/review_and_export.md](docs/review_and_export.md#reproduction-repositories) and the
 driver's docstring (`python scripts/run_repo_agents.py --help`).
