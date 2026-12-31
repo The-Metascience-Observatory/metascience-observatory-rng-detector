@@ -350,6 +350,10 @@ known seeds (figures as PDF, SVG, PNG and JPEG; xlsx and csv columns; shuffled, 
 and trend-plus-noise data; negatives). Its expected results are in
 [docs/method.md](docs/method.md#benchmark).
 
+To test a wide seed range against a fixed set of sequences, try the optional
+[reverse prefix benchmark](docs/reverse_prefix.md). It indexes observed rows
+and generates NumPy normal prefixes on an OpenCL device.
+
 ## Limits
 
 - Only vector figures carry drawing order. Raster figures go through the weaker order-free and
