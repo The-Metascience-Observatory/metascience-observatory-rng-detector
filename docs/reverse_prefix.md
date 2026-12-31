@@ -9,7 +9,7 @@ increases the work without increasing the index size.
 ## Run
 
 Use Python 3.10+, NumPy and a driver with OpenCL 1.2 and double precision.
-Only this benchmark needs PyOpenCL. Set `PYOPENCL_CTX` to select a device on
+PyOpenCL is optional for the detector. Set `PYOPENCL_CTX` to select a device on
 machines with multiple OpenCL platforms.
 
 ```bash
@@ -56,6 +56,9 @@ split the seed interval. Repeated prefixes can produce many candidates.
   1e-9). The synthetic benchmark only has eight values per row.
 
 ## Scope
+
+For rounded measurements and unknown starting positions, see the separate
+[rounded window benchmark](rounded_windows.md).
 
 This covers positive scaling and translation of the **first** eight normal
 draws from scalar-seeded `np.random.RandomState`. Earlier draws, a reversed
